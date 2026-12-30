@@ -19,6 +19,31 @@ import (
 	"gitslice.io/gitslice/core/objectstore"
 )
 
+func fuseRequired() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("GITSLICE_REQUIRE_FUSE")))
+	return v == "1" || v == "true" || v == "yes"
+}
+
+func skipOrFailFUSE(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if fuseRequired() {
+		t.Fatalf("GITSLICE_REQUIRE_FUSE=1 but "+format, args...)
+	}
+	t.Skipf(format, args...)
+}
+
+func requireFUSE(t *testing.T) {
+	t.Helper()
+	if _, err := os.Stat("/dev/fuse"); err != nil {
+		skipOrFailFUSE(t, "no /dev/fuse here: %v", err)
+	}
+	if _, err := exec.LookPath("fusermount3"); err != nil {
+		if _, err := exec.LookPath("fusermount"); err != nil {
+			skipOrFailFUSE(t, "no fusermount or fusermount3 in PATH")
+		}
+	}
+}
+
 func mounted(dir string) bool {
 	data, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
@@ -60,7 +85,7 @@ func startMount(t *testing.T, home, cwd string, args ...string) <-chan error {
 		select {
 		case err := <-done:
 			if err != nil && strings.Contains(err.Error(), "cannot mount") {
-				t.Skipf("FUSE is not usable here: %v", err)
+				skipOrFailFUSE(t, "FUSE is not usable here: %v", err)
 			}
 			t.Fatalf("gs mount ended early: %v", err)
 		case <-time.After(50 * time.Millisecond):
@@ -96,14 +121,7 @@ func startMount(t *testing.T, home, cwd string, args ...string) <-chan error {
 // TestMountServesASliceLazily mounts a slice, reads it through the mount, and
 // checks what was fetched, then unmounts and re-attaches the same workspace.
 func TestMountServesASliceLazily(t *testing.T) {
-	if _, err := os.Stat("/dev/fuse"); err != nil {
-		t.Skip("no /dev/fuse here")
-	}
-	if _, err := exec.LookPath("fusermount3"); err != nil {
-		if _, err := exec.LookPath("fusermount"); err != nil {
-			t.Skip("no fusermount here")
-		}
-	}
+	requireFUSE(t)
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -206,14 +224,7 @@ func TestMountServesASliceLazily(t *testing.T) {
 // ordinary file operations and checks that nothing reaches the server until
 // gs create, which then lands exactly those edits.
 func TestMountKeepsEditsLocalUntilCreate(t *testing.T) {
-	if _, err := os.Stat("/dev/fuse"); err != nil {
-		t.Skip("no /dev/fuse here")
-	}
-	if _, err := exec.LookPath("fusermount3"); err != nil {
-		if _, err := exec.LookPath("fusermount"); err != nil {
-			t.Skip("no fusermount here")
-		}
-	}
+	requireFUSE(t)
 	ts := startTestServer(t)
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -321,14 +332,7 @@ func TestMountKeepsEditsLocalUntilCreate(t *testing.T) {
 // time that the mount shows what a gs init workspace would.
 func TestMountSyncsAndSwitchesThroughItsLayers(t *testing.T) {
 	isolateClientCache(t)
-	if _, err := os.Stat("/dev/fuse"); err != nil {
-		t.Skip("no /dev/fuse here")
-	}
-	if _, err := exec.LookPath("fusermount3"); err != nil {
-		if _, err := exec.LookPath("fusermount"); err != nil {
-			t.Skip("no fusermount here")
-		}
-	}
+	requireFUSE(t)
 	ts := startTestServer(t)
 	home := t.TempDir()
 	upstream := t.TempDir()
@@ -509,14 +513,7 @@ func TestMountSyncsAndSwitchesThroughItsLayers(t *testing.T) {
 // not in a dependency tree (gs cs create): the mount merges in its own local
 // layer, conflicts get markers there, and landing empties it.
 func TestMountSyncMergesAChangesetOutsideATree(t *testing.T) {
-	if _, err := os.Stat("/dev/fuse"); err != nil {
-		t.Skip("no /dev/fuse here")
-	}
-	if _, err := exec.LookPath("fusermount3"); err != nil {
-		if _, err := exec.LookPath("fusermount"); err != nil {
-			t.Skip("no fusermount here")
-		}
-	}
+	requireFUSE(t)
 	ts := startTestServer(t)
 	home := t.TempDir()
 	upstream := t.TempDir()
@@ -627,14 +624,7 @@ func TestMountRefusesDirectoriesItCannotUse(t *testing.T) {
 // error, after a few retries the first time and at once while the outage lasts.
 func TestMountWorksWithoutTheServer(t *testing.T) {
 	isolateClientCache(t)
-	if _, err := os.Stat("/dev/fuse"); err != nil {
-		t.Skip("no /dev/fuse here")
-	}
-	if _, err := exec.LookPath("fusermount3"); err != nil {
-		if _, err := exec.LookPath("fusermount"); err != nil {
-			t.Skip("no fusermount here")
-		}
-	}
+	requireFUSE(t)
 	ts := startTestServer(t)
 	home := t.TempDir()
 	upstream := t.TempDir()
@@ -732,14 +722,7 @@ func TestMountSupervisorServesEveryMountInOneProcess(t *testing.T) {
 	isolateClientCache(t)
 	setMountRuntimeDir(t)
 	t.Setenv("GS_MOUNTD_IDLE", "1s")
-	if _, err := os.Stat("/dev/fuse"); err != nil {
-		t.Skip("no /dev/fuse here")
-	}
-	if _, err := exec.LookPath("fusermount3"); err != nil {
-		if _, err := exec.LookPath("fusermount"); err != nil {
-			t.Skip("no fusermount here")
-		}
-	}
+	requireFUSE(t)
 	ts := startTestServer(t)
 	home := t.TempDir()
 	upstream := t.TempDir()
@@ -822,14 +805,7 @@ func TestMountSupervisorServesEveryMountInOneProcess(t *testing.T) {
 func TestInitLazyCreatesAMountAndMountBringsItBack(t *testing.T) {
 	isolateClientCache(t)
 	setMountRuntimeDir(t)
-	if _, err := os.Stat("/dev/fuse"); err != nil {
-		t.Skip("no /dev/fuse here")
-	}
-	if _, err := exec.LookPath("fusermount3"); err != nil {
-		if _, err := exec.LookPath("fusermount"); err != nil {
-			t.Skip("no fusermount here")
-		}
-	}
+	requireFUSE(t)
 	ts := startTestServer(t)
 	home := t.TempDir()
 	upstream := t.TempDir()

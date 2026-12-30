@@ -874,10 +874,14 @@ func (s *RunnerService) buildRunnerAssignment(
 			}
 			agentAssign.EphemeralToken = secret
 			agentAssign.EphemeralSubjectId = agentSubjID
+			// CreateAPIKey above was called with AgentAccount="" (minting on mintActorID
+			// directly, whether human or agent). Persist "" so RevokeAPIKey targets the
+			// same subject rather than requiring an agent-only personal account lookup.
+			_ = agentAcct
 			stateBytes, _ := json.Marshal(map[string]string{
 				"ephemeral_key_id":           key.ID,
 				"ephemeral_actor_subject_id": mintActorID,
-				"ephemeral_agent_account":    agentAcct,
+				"ephemeral_agent_account":    "",
 			})
 			_ = s.Workflows.SetRunState(ctx, run.ID, run.ExecutionEpoch, string(stateBytes))
 		}

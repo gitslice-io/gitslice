@@ -2032,9 +2032,20 @@ func (e *WorkflowEngine) revokeEphemeralAgentKeyForRun(ctx context.Context, run 
 	if json.Unmarshal([]byte(run.StateJSON), &st) != nil || strings.TrimSpace(st.EphemeralKeyID) == "" {
 		return
 	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	// Revoke with a clean server context so an incoming runner API key principal
+	// on Connect never blocks server-side revocation of the ephemeral agent key.
+	rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, _ = e.stores.Auth.RevokeAPIKey(rctx, st.EphemeralActorSubjectID, st.EphemeralAgentAccount, st.EphemeralKeyID)
+	if _, err := e.stores.Auth.RevokeAPIKey(rctx, st.EphemeralActorSubjectID, st.EphemeralAgentAccount, st.EphemeralKeyID); err != nil {
+		// Backward compatibility for runs persisted with a human personal account
+		// slug in ephemeral_agent_account before runner.go cleared it.
+		if st.EphemeralAgentAccount != "" {
+			if _, ferr := e.stores.Auth.RevokeAPIKey(rctx, st.EphemeralActorSubjectID, "", st.EphemeralKeyID); ferr == nil {
+				return
+			}
+		}
+		slog.Warn("revoke ephemeral agent API key failed", "run_id", run.ID, "key_id", st.EphemeralKeyID, "error", err)
+	}
 }
 
 func (e *WorkflowEngine) notifyRunUpdated(ctx context.Context, run storage.WorkflowRunRecord) {
