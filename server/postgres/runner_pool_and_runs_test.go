@@ -429,4 +429,138 @@ func runRunnerPoolAndWorkflowQueriesSuite(t *testing.T, ctx context.Context, db 
 			t.Fatalf("ListClaimableRunnerRuns(limit=1) = %+v, want [run_pq_old_queued]", claimOne)
 		}
 	})
+
+	t.Run("ClaimAndStartDeadlineReset", func(t *testing.T) {
+		seedRev := storage.WorkflowRevisionRecord{
+			RevisionDigest:   "sha256:rev_dl_reset",
+			AccountID:        "acct_dl",
+			WorkflowID:       "src/dl-check",
+			CompiledSpecJSON: `{"id":"src/dl-check","timeout_ms":900000}`,
+			AuthorityDigest:  "sha256:auth_dl_reset",
+		}
+		if err := wf.PutRevision(ctx, seedRev); err != nil {
+			t.Fatalf("PutRevision: %v", err)
+		}
+		evID := "ev_dl_reset_1"
+		if _, _, err := wf.IngestDeduplicatedEvent(ctx, storage.WorkflowEventRecord{
+			ID:             evID,
+			AccountID:      "acct_dl",
+			Kind:           "changeset.updated",
+			RootEventID:    evID,
+			TrustLevel:     "trusted",
+			ActorSubjectID: "user_dl",
+			PayloadJSON:    "{}",
+		}, "", "test", "dl_reset_1", time.Hour); err != nil {
+			t.Fatalf("IngestDeduplicatedEvent: %v", err)
+		}
+
+		makeInv := func(suffix string) string {
+			t.Helper()
+			inv, _, err := wf.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+				ID:             "inv_dl_" + suffix,
+				AccountID:      "acct_dl",
+				WorkflowID:     "src/dl-check",
+				EventID:        evID,
+				InvocationKey:  "dl_key_" + suffix,
+				RevisionDigest: seedRev.RevisionDigest,
+				MaxAttempts:    1,
+				TrustLevel:     "trusted",
+				Status:         "active",
+			})
+			if err != nil {
+				t.Fatalf("CreateOrGetInvocation(%s): %v", suffix, err)
+			}
+			return inv.ID
+		}
+
+		// 1. Queued runner run created 10m ago with a 15m budget (deadline = created_at + 15m = now + 5m).
+		// ClaimRunnerRun must shift deadline forward to started_at + 15m (~now + 15m).
+		now := time.Now().UTC().Truncate(time.Second)
+		origCreated := now.Add(-10 * time.Minute)
+		origDeadline := origCreated.Add(15 * time.Minute)
+		if err := wf.CreateRootRun(ctx, storage.WorkflowRunRecord{
+			ID:              "run_dl_runner",
+			AccountID:       "acct_dl",
+			WorkflowID:      "src/dl-check",
+			InvocationID:    makeInv("runner"),
+			ExecutionTarget: "runner",
+			TrustClass:      "pool",
+			Deadline:        &origDeadline,
+		}); err != nil {
+			t.Fatalf("CreateRootRun(runner): %v", err)
+		}
+		if _, err := db.SQLDB().ExecContext(ctx, `update workflow_runs set created_at = $2 where id = $1`, "run_dl_runner", origCreated); err != nil {
+			t.Fatalf("backdate runner created_at: %v", err)
+		}
+		claimed, _, err := wf.ClaimRunnerRun(ctx, "run_dl_runner", r1.Id, "sess_dl", "wls_dl_runner", 0, time.Minute, 3*time.Minute)
+		if err != nil {
+			t.Fatalf("ClaimRunnerRun: %v", err)
+		}
+		if claimed.StartedAt == nil || claimed.Deadline == nil {
+			t.Fatalf("claimed run missing started_at or deadline: %+v", claimed)
+		}
+		if budget := claimed.Deadline.Sub(*claimed.StartedAt); budget < 14*time.Minute || budget > 16*time.Minute {
+			t.Fatalf("ClaimRunnerRun shifted budget = %s, want ~15m (started=%s deadline=%s)", budget, claimed.StartedAt, claimed.Deadline)
+		}
+
+		// SetRunDeadline updates active epoch and rejects stale epochs.
+		customDL := claimed.StartedAt.Add(5 * time.Minute).Truncate(time.Second)
+		if err := wf.SetRunDeadline(ctx, claimed.ID, claimed.ExecutionEpoch, &customDL); err != nil {
+			t.Fatalf("SetRunDeadline(active): %v", err)
+		}
+		updated, err := wf.GetRun(ctx, claimed.ID)
+		if err != nil || updated.Deadline == nil || !updated.Deadline.UTC().Truncate(time.Second).Equal(customDL) {
+			t.Fatalf("GetRun after SetRunDeadline = (%v, %v), want %s", updated.Deadline, err, customDL)
+		}
+		if err := wf.SetRunDeadline(ctx, claimed.ID, claimed.ExecutionEpoch-1, &customDL); err == nil {
+			t.Fatalf("SetRunDeadline(stale epoch) expected error, got nil")
+		}
+
+		// 2. Queued hosted run created 12m ago with a 20m budget -> StartHostedRun shifts to started_at + 20m.
+		hostedCreated := now.Add(-12 * time.Minute)
+		hostedDeadline := hostedCreated.Add(20 * time.Minute)
+		if err := wf.CreateRootRun(ctx, storage.WorkflowRunRecord{
+			ID:              "run_dl_hosted",
+			AccountID:       "acct_dl",
+			WorkflowID:      "src/dl-check",
+			InvocationID:    makeInv("hosted"),
+			ExecutionTarget: "hosted",
+			TrustClass:      "hosted",
+			Deadline:        &hostedDeadline,
+		}); err != nil {
+			t.Fatalf("CreateRootRun(hosted): %v", err)
+		}
+		if _, err := db.SQLDB().ExecContext(ctx, `update workflow_runs set created_at = $2 where id = $1`, "run_dl_hosted", hostedCreated); err != nil {
+			t.Fatalf("backdate hosted created_at: %v", err)
+		}
+		started, _, err := wf.StartHostedRun(ctx, "run_dl_hosted", "wls_dl_hosted", 0, 5*time.Minute)
+		if err != nil {
+			t.Fatalf("StartHostedRun: %v", err)
+		}
+		if started.StartedAt == nil || started.Deadline == nil {
+			t.Fatalf("started hosted run missing started_at or deadline: %+v", started)
+		}
+		if budget := started.Deadline.Sub(*started.StartedAt); budget < 19*time.Minute || budget > 21*time.Minute {
+			t.Fatalf("StartHostedRun shifted budget = %s, want ~20m (started=%s deadline=%s)", budget, started.StartedAt, started.Deadline)
+		}
+
+		// 3. Queued runner run with nil Deadline keeps nil Deadline on ClaimRunnerRun.
+		if err := wf.CreateRootRun(ctx, storage.WorkflowRunRecord{
+			ID:              "run_dl_nil",
+			AccountID:       "acct_dl",
+			WorkflowID:      "src/dl-check",
+			InvocationID:    makeInv("nil"),
+			ExecutionTarget: "runner",
+			TrustClass:      "pool",
+		}); err != nil {
+			t.Fatalf("CreateRootRun(nil): %v", err)
+		}
+		claimedNil, _, err := wf.ClaimRunnerRun(ctx, "run_dl_nil", r1.Id, "sess_dl_nil", "wls_dl_nil", 0, time.Minute, 3*time.Minute)
+		if err != nil {
+			t.Fatalf("ClaimRunnerRun(nil): %v", err)
+		}
+		if claimedNil.Deadline != nil {
+			t.Fatalf("ClaimRunnerRun(nil deadline) got %v, want nil", claimedNil.Deadline)
+		}
+	})
 }

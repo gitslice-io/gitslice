@@ -10,9 +10,23 @@ import (
 // ComputeRevisionDigest returns a deterministic SHA-256 content digest of a
 // fully compiled workflow (including inherited defaults, resolved sidecar
 // services, transitive template pins, and placement/security policy).
+// Repo-wide commit/tree coordinates on resolved templates (TemplateTreeID and
+// TemplatePin.CommitID/TreeID) are excluded because TemplatePin.ContentHash and
+// ScriptHashes already pin the exact template YAML and script contents, so
+// unrelated commits advancing main do not spuriously churn revision digests.
 func ComputeRevisionDigest(wf *CompiledWorkflow) string {
 	cp := *wf
 	cp.RevisionDigest = ""
+	cp.TemplateTreeID = ""
+	if len(cp.TemplatePins) > 0 {
+		pins := make([]TemplatePin, len(cp.TemplatePins))
+		for i, p := range cp.TemplatePins {
+			p.CommitID = ""
+			p.TreeID = ""
+			pins[i] = p
+		}
+		cp.TemplatePins = pins
+	}
 	raw, _ := json.Marshal(cp)
 	sum := sha256.Sum256(raw)
 	return "sha256:" + hex.EncodeToString(sum[:])

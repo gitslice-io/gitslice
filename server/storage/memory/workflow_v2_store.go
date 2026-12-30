@@ -1068,6 +1068,17 @@ func (s *WorkflowV2Store) ClaimRunnerRun(_ context.Context, runID, runnerID, ses
 	r.ExecutionEpoch++
 	r.AssignedRunnerID = runnerID
 	r.StartedAt = &now
+	if r.Deadline != nil {
+		dl := r.Deadline.UTC()
+		if !r.CreatedAt.IsZero() {
+			if origDur := dl.Sub(r.CreatedAt.UTC()); origDur > 0 {
+				if shifted := now.Add(origDur); shifted.After(dl) {
+					dl = shifted
+				}
+			}
+		}
+		r.Deadline = &dl
+	}
 	r.UpdatedAt = now
 	s.runs[runID] = r
 
@@ -1111,6 +1122,17 @@ func (s *WorkflowV2Store) StartHostedRun(_ context.Context, runID, leaseID strin
 	r.Phase = "running"
 	r.ExecutionEpoch++
 	r.StartedAt = &now
+	if r.Deadline != nil {
+		dl := r.Deadline.UTC()
+		if !r.CreatedAt.IsZero() {
+			if origDur := dl.Sub(r.CreatedAt.UTC()); origDur > 0 {
+				if shifted := now.Add(origDur); shifted.After(dl) {
+					dl = shifted
+				}
+			}
+		}
+		r.Deadline = &dl
+	}
 	r.UpdatedAt = now
 	s.runs[runID] = r
 
@@ -1225,6 +1247,24 @@ func (s *WorkflowV2Store) ExpireStaleLease(_ context.Context, runID string, epoc
 	r.UpdatedAt = now
 	s.runs[runID] = r
 	return true, nil
+}
+
+func (s *WorkflowV2Store) SetRunDeadline(_ context.Context, runID string, epoch int, deadline *time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.verifyActiveRunAccessLocked(runID, epoch); err != nil {
+		return err
+	}
+	r := s.runs[runID]
+	if deadline != nil {
+		dl := deadline.UTC()
+		r.Deadline = &dl
+	} else {
+		r.Deadline = nil
+	}
+	r.UpdatedAt = time.Now().UTC()
+	s.runs[runID] = r
+	return nil
 }
 
 func (s *WorkflowV2Store) SetRunWaitingForSteps(_ context.Context, runID string, epoch int, deadline *time.Time) error {

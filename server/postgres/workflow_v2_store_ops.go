@@ -1114,6 +1114,25 @@ func (s *WorkflowV2Store) ExpireStaleLease(ctx context.Context, runID string, ep
 	return true, tx.Commit()
 }
 
+func (s *WorkflowV2Store) SetRunDeadline(ctx context.Context, runID string, epoch int, deadline *time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := verifyActiveRunAccessTx(ctx, tx, runID, epoch); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		update workflow_runs
+		set deadline = $1, updated_at = now()
+		where id = $2 and execution_epoch = $3
+	`, nullTimePtr(deadline), runID, epoch); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *WorkflowV2Store) SetRunWaitingForSteps(ctx context.Context, runID string, epoch int, deadline *time.Time) error {
 	res, err := s.db.ExecContext(ctx, `
 		update workflow_runs

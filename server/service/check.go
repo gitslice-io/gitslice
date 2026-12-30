@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/contracts/workflowspec"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/internal/authz"
@@ -541,6 +542,15 @@ func (s *CheckService) AllowPatchsetSecrets(ctx context.Context, req *corev1.All
 				if ierr != nil || inv.TrustLevel == "trusted" {
 					continue
 				}
+				now := time.Now().UTC()
+				var execTimeout time.Duration
+				if rev, rerr := s.Workflows.GetRevision(ctx, inv.RevisionDigest); rerr == nil {
+					var wf workflowspec.CompiledWorkflow
+					if json.Unmarshal([]byte(rev.CompiledSpecJSON), &wf) == nil {
+						execTimeout = workflowRunExecutionTimeout(wf, r.StepKey)
+					}
+				}
+				deadline := queuedRunDeadline(now, execTimeout)
 				nextRun := r
 				nextRun.ID, _ = objectid.RandomID("wrun")
 				nextRun.RootRunID = nextRun.ID
@@ -551,9 +561,10 @@ func (s *CheckService) AllowPatchsetSecrets(ctx context.Context, req *corev1.All
 				nextRun.Reason = ""
 				nextRun.ErrorMessage = ""
 				nextRun.AssignedRunnerID = ""
+				nextRun.Deadline = &deadline
 				nextRun.StartedAt = nil
 				nextRun.FinishedAt = nil
-				nextRun.CreatedAt = time.Now().UTC()
+				nextRun.CreatedAt = now
 				if replaced, rerr := s.Workflows.ReplaceRootRun(ctx, r.InvocationID, r.ID, nextRun, true); rerr == nil {
 					if r.Phase != "completed" {
 						s.Engine.notifyRunCanceled(ctx, r.AccountID, r.ID, "secrets_allowed")

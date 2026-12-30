@@ -612,6 +612,64 @@ func TestDigestsAndEvidenceFingerprint(t *testing.T) {
 	}
 }
 
+func TestComputeRevisionDigestTemplatePinStability(t *testing.T) {
+	base := CompiledWorkflow{
+		Account:              "gitslice",
+		Folder:               "/gitslice/src",
+		ID:                   "src/github-ci",
+		LocalName:            "github-ci",
+		ExecutorKind:         ExecutorWorker,
+		Worker:               &WorkerSpec{Entry: "index.js"},
+		TemplateSourceFolder: "/gitslice/templates",
+		TemplateTreeID:       "tree_commit_1",
+		TemplatePins: []TemplatePin{{
+			Ref:          "//gitslice/templates/github-actions-ci",
+			Account:      "gitslice",
+			Folder:       "/gitslice/templates",
+			File:         "/gitslice/templates/github-actions-ci.yaml",
+			CommitID:     "commit_1",
+			TreeID:       "tree_commit_1",
+			ContentHash:  "sha256:tpl_yaml_v1",
+			ScriptHashes: []string{"index.js=sha256:script_v1"},
+		}},
+	}
+	d1 := ComputeRevisionDigest(&base)
+
+	// Unrelated main commit changes CommitID / TreeID / TemplateTreeID while
+	// template YAML ContentHash and ScriptHashes stay identical -> digest MUST match.
+	unrelatedCommit := base
+	unrelatedCommit.TemplateTreeID = "tree_commit_2"
+	unrelatedCommit.TemplatePins = []TemplatePin{{
+		Ref:          "//gitslice/templates/github-actions-ci",
+		Account:      "gitslice",
+		Folder:       "/gitslice/templates",
+		File:         "/gitslice/templates/github-actions-ci.yaml",
+		CommitID:     "commit_2",
+		TreeID:       "tree_commit_2",
+		ContentHash:  "sha256:tpl_yaml_v1",
+		ScriptHashes: []string{"index.js=sha256:script_v1"},
+	}}
+	if d2 := ComputeRevisionDigest(&unrelatedCommit); d2 != d1 {
+		t.Fatalf("unrelated commit churned revision digest: got %s, want %s", d2, d1)
+	}
+
+	// Changing template script hash or YAML content hash MUST invalidate the digest.
+	scriptChanged := unrelatedCommit
+	scriptChanged.TemplatePins = []TemplatePin{{
+		Ref:          "//gitslice/templates/github-actions-ci",
+		Account:      "gitslice",
+		Folder:       "/gitslice/templates",
+		File:         "/gitslice/templates/github-actions-ci.yaml",
+		CommitID:     "commit_3",
+		TreeID:       "tree_commit_3",
+		ContentHash:  "sha256:tpl_yaml_v1",
+		ScriptHashes: []string{"index.js=sha256:script_v2"},
+	}}
+	if d3 := ComputeRevisionDigest(&scriptChanged); d3 == d1 {
+		t.Fatalf("template script change must change revision digest, stayed %s", d3)
+	}
+}
+
 func TestBasicVersion1ConfigBackwardCompatibility(t *testing.T) {
 	tree := &memTree{
 		files: map[string][]byte{

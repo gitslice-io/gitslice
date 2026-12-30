@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -183,7 +184,7 @@ func (s *WorkflowRunService) StartRun(ctx context.Context, req *corev1.StartWork
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	return s.buildStartRunResponse(ctx, run, lease)
+	return s.buildStartRunResponse(ctx, run, lease, true)
 }
 
 // StartCallback atomically resumes a waiting run using its single-use callback token.
@@ -211,10 +212,10 @@ func (s *WorkflowRunService) StartCallback(ctx context.Context, req *corev1.Star
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	return s.buildStartRunResponse(ctx, run, lease)
+	return s.buildStartRunResponse(ctx, run, lease, false)
 }
 
-func (s *WorkflowRunService) buildStartRunResponse(ctx context.Context, run storage.WorkflowRunRecord, lease storage.WorkflowLeaseRecord) (*corev1.StartWorkflowRunResponse, error) {
+func (s *WorkflowRunService) buildStartRunResponse(ctx context.Context, run storage.WorkflowRunRecord, lease storage.WorkflowLeaseRecord, resetExecutionDeadline bool) (*corev1.StartWorkflowRunResponse, error) {
 	inv, err := s.Workflows.GetInvocation(ctx, run.InvocationID)
 	if err != nil {
 		return nil, grpcError(err)
@@ -227,6 +228,16 @@ func (s *WorkflowRunService) buildStartRunResponse(ctx context.Context, run stor
 	if err := json.Unmarshal([]byte(rev.CompiledSpecJSON), &wf); err != nil {
 		return nil, status.Errorf(codes.Internal, "decode revision spec: %v", err)
 	}
+	if resetExecutionDeadline {
+		startedAt := time.Now().UTC()
+		if run.StartedAt != nil && !run.StartedAt.IsZero() {
+			startedAt = run.StartedAt.UTC()
+		}
+		execDeadline := startedAt.Add(workflowRunExecutionTimeout(wf, run.StepKey))
+		if derr := s.Workflows.SetRunDeadline(ctx, run.ID, run.ExecutionEpoch, &execDeadline); derr == nil {
+			run.Deadline = &execDeadline
+		}
+	}
 	runToken, allowedOps, err := s.mintRunTokenFor(run, inv, wf)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "mint run token: %v", err)
@@ -235,13 +246,9 @@ func (s *WorkflowRunService) buildStartRunResponse(ctx context.Context, run stor
 
 	// Resolve folder secrets (withholding for untrusted or preview runs unless explicitly allowed).
 	secretsMap := map[string]string{}
-	if canInjectRunSecrets(ctx, s.Workflows, inv, run) && len(wf.Secrets) > 0 && s.Slices != nil {
+	if canInjectRunSecrets(ctx, s.Workflows, inv, run) && (len(wf.Secrets) > 0 || len(wf.SecretBindings) > 0) && s.Slices != nil {
 		if allVals, serr := s.Slices.SecretValuesAt(ctx, run.Folder); serr == nil {
-			for _, name := range wf.Secrets {
-				if val, ok := allVals[name]; ok {
-					secretsMap[name] = val
-				}
-			}
+			secretsMap, _ = resolveWorkflowSecrets(wf, allVals)
 		}
 	}
 
@@ -282,7 +289,7 @@ func (s *WorkflowRunService) buildStartRunResponse(ctx context.Context, run stor
 		MainModule:     mainMod,
 		CodeHash:       rev.RevisionDigest,
 		Secrets:        secretsMap,
-		Reveal:         append([]string(nil), wf.Reveal...),
+		Reveal:         resolveWorkflowReveal(wf),
 		Network:        append([]string(nil), wf.Network...),
 		RunToken:       runToken,
 		AllowedOps:     allowedOps,
@@ -789,4 +796,58 @@ func (s *WorkflowRunService) resolveRunReadTree(ctx context.Context, call *verif
 		return "", grpcError(err)
 	}
 	return treeID, nil
+}
+
+// resolveWorkflowSecrets maps a workflow's declared secrets (and optional
+// alias -> folder-secret SecretBindings) from folder secret values into the
+// env/secret map delivered to the executor, returning both the map and the
+// sorted list of injected env keys for masking.
+func resolveWorkflowSecrets(wf workflowspec.CompiledWorkflow, folderVals map[string]string) (map[string]string, []string) {
+	if len(folderVals) == 0 || (len(wf.Secrets) == 0 && len(wf.SecretBindings) == 0) {
+		return map[string]string{}, nil
+	}
+	out := map[string]string{}
+	if len(wf.SecretBindings) > 0 {
+		for slot, secretName := range wf.SecretBindings {
+			if val, ok := folderVals[secretName]; ok {
+				out[slot] = val
+			}
+		}
+	} else {
+		for _, name := range wf.Secrets {
+			if val, ok := folderVals[name]; ok {
+				out[name] = val
+			}
+		}
+	}
+	names := make([]string, 0, len(out))
+	for k := range out {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return out, names
+}
+
+func resolveWorkflowReveal(wf workflowspec.CompiledWorkflow) []string {
+	if len(wf.Reveal) == 0 {
+		return nil
+	}
+	if len(wf.SecretBindings) == 0 {
+		return append([]string(nil), wf.Reveal...)
+	}
+	revSet := make(map[string]bool, len(wf.Reveal))
+	for _, r := range wf.Reveal {
+		revSet[r] = true
+	}
+	var out []string
+	for slot, secretName := range wf.SecretBindings {
+		if revSet[secretName] || revSet[slot] {
+			out = append(out, slot)
+		}
+	}
+	if revSet["RUN_TOKEN"] {
+		out = append(out, "RUN_TOKEN")
+	}
+	sort.Strings(out)
+	return out
 }

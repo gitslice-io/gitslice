@@ -44,7 +44,35 @@ const (
 	defaultRunnerLeaseTTL  = 3 * time.Minute
 	defaultPendingHoldDur  = 30 * time.Second
 	defaultCallbackTimeout = 24 * time.Hour
+	defaultQueueWaitTTL    = 2 * time.Hour
 )
+
+// queuedRunDeadline computes the initial deadline for a newly queued run so
+// runs waiting on a busy runner pool do not expire against their execution
+// timeout before starting, while still bounding abandoned queued runs.
+func queuedRunDeadline(now time.Time, execTimeout time.Duration) time.Time {
+	waitTTL := defaultQueueWaitTTL
+	if execTimeout > waitTTL {
+		waitTTL = execTimeout
+	}
+	return now.Add(waitTTL)
+}
+
+// workflowRunExecutionTimeout returns the execution timeout for a root or child
+// step run once it transitions from queued to running.
+func workflowRunExecutionTimeout(wf workflowspec.CompiledWorkflow, stepKey string) time.Duration {
+	if stepKey != "" {
+		for _, st := range wf.Steps {
+			if st.ID == stepKey && st.TimeoutMS > 0 {
+				return time.Duration(st.TimeoutMS) * time.Millisecond
+			}
+		}
+	}
+	if wf.TimeoutMS > 0 {
+		return time.Duration(wf.TimeoutMS) * time.Millisecond
+	}
+	return workflowspec.DefaultTimeout
+}
 
 // WorkflowEngineStores holds persistence dependencies for WorkflowEngine.
 type WorkflowEngineStores struct {
@@ -661,12 +689,13 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 	hasPendingRegen := len(regenForced) > 0
 
 	type compiledProducer struct {
-		wf           workflowspec.CompiledWorkflow
-		revDigest    string
-		check        workflowspec.CompiledCheck
-		matches      bool
-		shouldLaunch bool
-		forceRun     bool
+		wf            workflowspec.CompiledWorkflow
+		revDigest     string
+		defaultInputs map[string]string
+		check         workflowspec.CompiledCheck
+		matches       bool
+		shouldLaunch  bool
+		forceRun      bool
 	}
 	producersByCheck := map[string]compiledProducer{}
 	var configErrors []string
@@ -700,6 +729,21 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 			if len(wf.Checks) == 0 && !wfForced {
 				continue
 			}
+			var (
+				defaultInputs map[string]string
+				pinsJSON      string
+			)
+			if wf.ExecutorKind == workflowspec.ExecutorUses && wf.Uses != nil {
+				if expandedWF, pins, tplInputs, terr := e.expandUsesWorkflow(ctx, wf, headCommitID, headTreeID); terr == nil {
+					wf = expandedWF
+					defaultInputs = tplInputs
+					if len(pins) > 0 {
+						if pinsBytes, merr := json.Marshal(pins); merr == nil {
+							pinsJSON = string(pinsBytes)
+						}
+					}
+				}
+			}
 			revDigest := workflowspec.ComputeRevisionDigest(&wf)
 			wf.RevisionDigest = revDigest
 			specBytes, _ := json.Marshal(wf)
@@ -709,6 +753,7 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 				WorkflowID:       wf.ID,
 				CompiledSpecJSON: string(specBytes),
 				AuthorityDigest:  computeWorkflowAuthorityDigest(&wf, slice.GetId(), slice.GetDefinition().GetVersion(), ""),
+				TemplatePinsJSON: pinsJSON,
 			})
 			matches := workflowMatchesPaths(wf, changedPaths)
 			launchNow := workflowTriggersOnEventKind(wf, wfEvent.Kind)
@@ -727,12 +772,13 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 					shouldLaunch = false
 				}
 				producersByCheck[chk.Key] = compiledProducer{
-					wf:           wf,
-					revDigest:    revDigest,
-					check:        chk,
-					matches:      true,
-					shouldLaunch: shouldLaunch,
-					forceRun:     true,
+					wf:            wf,
+					revDigest:     revDigest,
+					defaultInputs: defaultInputs,
+					check:         chk,
+					matches:       true,
+					shouldLaunch:  shouldLaunch,
+					forceRun:      true,
 				}
 				policyParts = append(policyParts, chk.Key+"="+revDigest)
 				continue
@@ -755,12 +801,13 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 					shouldLaunch = false
 				}
 				producersByCheck[chk.Key] = compiledProducer{
-					wf:           wf,
-					revDigest:    revDigest,
-					check:        chk,
-					matches:      matches || isForced,
-					shouldLaunch: shouldLaunch,
-					forceRun:     isForced,
+					wf:            wf,
+					revDigest:     revDigest,
+					defaultInputs: defaultInputs,
+					check:         chk,
+					matches:       matches || isForced,
+					shouldLaunch:  shouldLaunch,
+					forceRun:      isForced,
 				}
 				policyParts = append(policyParts, chk.Key+"="+revDigest)
 			}
@@ -882,6 +929,7 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 	// Group applicable checks by producer workflow and check semantic carryover or existing local attestation.
 	wfsToLaunch := map[string]workflowspec.CompiledWorkflow{}
 	wfRevByID := map[string]string{}
+	wfInputsByID := map[string]map[string]string{}
 	for _, ck := range checkKeys {
 		prod := producersByCheck[ck]
 		if !prod.matches {
@@ -1002,6 +1050,9 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 		}
 		wfsToLaunch[prod.wf.ID] = prod.wf
 		wfRevByID[prod.wf.ID] = prod.revDigest
+		if len(prod.defaultInputs) > 0 {
+			wfInputsByID[prod.wf.ID] = prod.defaultInputs
+		}
 	}
 
 	// Launch each applicable check-producing workflow (deduplicating against any
@@ -1046,11 +1097,74 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 			TargetSliceHandle:     slice.GetRef().GetAccount() + "/" + slice.GetRef().GetSlice(),
 			Enabled:               true,
 		}
-		if _, err := e.LaunchWorkflowForEvent(ctx, wf, def, rev, wfEvent, subj.ID, reqSetID, headCommitID, targetRef, nil, false, "", ""); err != nil {
+		if _, err := e.LaunchWorkflowForEvent(ctx, wf, def, rev, wfEvent, subj.ID, reqSetID, headCommitID, targetRef, wfInputsByID[wfID], false, "", ""); err != nil {
 			slog.WarnContext(ctx, "launch check workflow failed", "workflow_id", wf.ID, "subject_id", subj.ID, "error", err)
 		}
 	}
 	return nil
+}
+
+// expandUsesWorkflow transitively resolves a uses: template workflow against
+// callerCommit/callerTreeID, returning the expanded CompiledWorkflow, its
+// transitive TemplatePins, and the merged template default + with: inputs.
+func (e *WorkflowEngine) expandUsesWorkflow(
+	ctx context.Context,
+	wf workflowspec.CompiledWorkflow,
+	callerCommit string,
+	callerTreeID string,
+) (workflowspec.CompiledWorkflow, []workflowspec.TemplatePin, map[string]string, error) {
+	if wf.ExecutorKind != workflowspec.ExecutorUses || wf.Uses == nil {
+		return wf, wf.TemplatePins, nil, nil
+	}
+	if callerTreeID == "" && callerCommit != "" && e.stores.Repository != nil {
+		if tid, terr := e.stores.Repository.RootTreeForCommit(ctx, callerCommit); terr == nil {
+			callerTreeID = tid
+		}
+	}
+	loader := &sliceTemplateLoader{
+		Repository:       e.stores.Repository,
+		Slices:           e.stores.Slices,
+		Auth:             e.stores.Auth,
+		Tree:             e.tree,
+		CallerCommitID:   callerCommit,
+		CallerRootTreeID: callerTreeID,
+	}
+	chain, err := workflowspec.ResolveTemplateChain(ctx, loader, wf, *wf.Uses)
+	if err != nil {
+		return wf, nil, nil, err
+	}
+	if chain == nil || chain.Leaf == nil {
+		return wf, nil, nil, nil
+	}
+	leaf := chain.Leaf
+	wf.ExecutorKind = leaf.ExecutorKind
+	if wf.RunsOn == nil && leaf.RunsOn != nil {
+		ro := *leaf.RunsOn
+		wf.RunsOn = &ro
+	}
+	wf.Bash = leaf.Bash
+	wf.Worker = leaf.Worker
+	wf.HTTP = leaf.HTTP
+	wf.Agent = leaf.Agent
+	wf.TemplatePins = chain.Pins
+	wf.TemplateSourceFolder = chain.LeafSourceFolder
+	wf.TemplateTreeID = chain.LeafTreeID
+	if chain.EffectiveTimeout > 0 {
+		wf.TimeoutMS = chain.EffectiveTimeout
+	}
+	if len(wf.Capabilities) == 0 && len(leaf.Capabilities) > 0 {
+		wf.Capabilities = append([]string(nil), leaf.Capabilities...)
+	}
+	defaultInputs := map[string]string{}
+	for k, spec := range leaf.Inputs {
+		if spec.HasDefault {
+			defaultInputs[k] = spec.Default
+		}
+	}
+	for k, v := range wf.Uses.With {
+		defaultInputs[k] = fmt.Sprint(v)
+	}
+	return wf, chain.Pins, defaultInputs, nil
 }
 
 // LaunchWorkflowForEvent creates a deduplicated WorkflowInvocation and initial
@@ -1088,56 +1202,19 @@ func (e *WorkflowEngine) LaunchWorkflowForEvent(
 	)
 	if wf.ExecutorKind == workflowspec.ExecutorUses && wf.Uses != nil {
 		callerCommit := firstNonEmptyString(commitID, def.DefinitionCommit)
-		callerTreeID := ""
-		if callerCommit != "" && e.stores.Repository != nil {
-			if tid, terr := e.stores.Repository.RootTreeForCommit(ctx, callerCommit); terr == nil {
-				callerTreeID = tid
-			}
-		}
-		loader := &sliceTemplateLoader{
-			Repository:       e.stores.Repository,
-			Slices:           e.stores.Slices,
-			Auth:             e.stores.Auth,
-			Tree:             e.tree,
-			CallerCommitID:   callerCommit,
-			CallerRootTreeID: callerTreeID,
-		}
-		chain, terr := workflowspec.ResolveTemplateChain(ctx, loader, wf, *wf.Uses)
+		expandedWF, pins, tplInputs, terr := e.expandUsesWorkflow(ctx, wf, callerCommit, "")
 		if terr != nil {
 			templateResolveErr = terr
-		} else if chain != nil && chain.Leaf != nil {
-			leaf := chain.Leaf
-			wf.ExecutorKind = leaf.ExecutorKind
-			if wf.RunsOn == nil && leaf.RunsOn != nil {
-				ro := *leaf.RunsOn
-				wf.RunsOn = &ro
-			}
-			wf.Bash = leaf.Bash
-			wf.Worker = leaf.Worker
-			wf.HTTP = leaf.HTTP
-			wf.Agent = leaf.Agent
-			wf.TemplatePins = chain.Pins
-			wf.TemplateSourceFolder = chain.LeafSourceFolder
-			wf.TemplateTreeID = chain.LeafTreeID
-			if chain.EffectiveTimeout > 0 {
-				wf.TimeoutMS = chain.EffectiveTimeout
-			}
-			if len(wf.Capabilities) == 0 && len(leaf.Capabilities) > 0 {
-				wf.Capabilities = append([]string(nil), leaf.Capabilities...)
-			}
-			if len(chain.Pins) > 0 {
-				resolvedTemplateID = chain.Pins[0].Ref
-				resolvedTemplateCommit = chain.Pins[0].CommitID
+		} else {
+			wf = expandedWF
+			if len(pins) > 0 {
+				resolvedTemplateID = pins[0].Ref
+				resolvedTemplateCommit = pins[0].CommitID
 			}
 			// Merge template input defaults -> workflow with: bindings -> explicit trigger inputs.
 			mergedInputs := map[string]string{}
-			for k, spec := range leaf.Inputs {
-				if spec.HasDefault {
-					mergedInputs[k] = spec.Default
-				}
-			}
-			for k, v := range wf.Uses.With {
-				mergedInputs[k] = fmt.Sprint(v)
+			for k, v := range tplInputs {
+				mergedInputs[k] = v
 			}
 			for k, v := range inputs {
 				mergedInputs[k] = v
@@ -1149,7 +1226,7 @@ func (e *WorkflowEngine) LaunchWorkflowForEvent(
 			expandedDigest := workflowspec.ComputeRevisionDigest(&wf)
 			wf.RevisionDigest = expandedDigest
 			specBytes, _ := json.Marshal(wf)
-			pinsBytes, _ := json.Marshal(chain.Pins)
+			pinsBytes, _ := json.Marshal(pins)
 			rev = storage.WorkflowRevisionRecord{
 				RevisionDigest:   expandedDigest,
 				AccountID:        account,
@@ -1160,6 +1237,9 @@ func (e *WorkflowEngine) LaunchWorkflowForEvent(
 			}
 			_ = e.stores.Workflows.PutRevision(ctx, rev)
 		}
+	} else if len(wf.TemplatePins) > 0 {
+		resolvedTemplateID = wf.TemplatePins[0].Ref
+		resolvedTemplateCommit = wf.TemplatePins[0].CommitID
 	}
 
 	revDigest := firstNonEmptyString(rev.RevisionDigest, def.CurrentRevisionDigest, wf.RevisionDigest)
@@ -1281,11 +1361,8 @@ func (e *WorkflowEngine) LaunchWorkflowForEvent(
 		}
 	}
 	now := time.Now().UTC()
-	timeoutDur := time.Duration(wf.TimeoutMS) * time.Millisecond
-	if timeoutDur <= 0 {
-		timeoutDur = workflowspec.DefaultTimeout
-	}
-	deadline := now.Add(timeoutDur)
+	timeoutDur := workflowRunExecutionTimeout(wf, "")
+	deadline := queuedRunDeadline(now, timeoutDur)
 
 	run := storage.WorkflowRunRecord{
 		ID:                   runID,
@@ -1509,6 +1586,12 @@ func (e *WorkflowEngine) startPipelineSteps(ctx context.Context, parent storage.
 	if err != nil {
 		return err
 	}
+	startedAt := time.Now().UTC()
+	if started.StartedAt != nil && !started.StartedAt.IsZero() {
+		startedAt = started.StartedAt.UTC()
+	}
+	execDeadline := startedAt.Add(workflowRunExecutionTimeout(wf, ""))
+	started.Deadline = &execDeadline
 	if len(wf.Steps) == 0 {
 		_, _ = e.stores.Workflows.FinishRunAndPromoteStaged(ctx, started.ID, started.ExecutionEpoch, "success", "", nil)
 		if done, gerr := e.stores.Workflows.GetRun(ctx, started.ID); gerr == nil {
@@ -1528,11 +1611,8 @@ func (e *WorkflowEngine) launchPipelineStep(ctx context.Context, parent storage.
 	execTarget, trustClass, placeErr := workflows.ResolveExecutionTarget(step.ExecutorKind, step.RunsOn, e.HasHostedDispatcher())
 	childID, _ := objectid.RandomID("wrun")
 	now := time.Now().UTC()
-	timeoutDur := time.Duration(step.TimeoutMS) * time.Millisecond
-	if timeoutDur <= 0 {
-		timeoutDur = workflowspec.DefaultTimeout
-	}
-	deadline := now.Add(timeoutDur)
+	timeoutDur := workflowRunExecutionTimeout(wf, step.ID)
+	deadline := queuedRunDeadline(now, timeoutDur)
 	child := storage.WorkflowRunRecord{
 		ID:                   childID,
 		AccountID:            parent.AccountID,
@@ -1604,6 +1684,14 @@ func (e *WorkflowEngine) executeHTTPWorkflow(ctx context.Context, run storage.Wo
 	e.resolveAlarm(ctx, pendingSeq, err == nil, wakeAt)
 	if err != nil {
 		return err
+	}
+	startedAt := time.Now().UTC()
+	if started.StartedAt != nil && !started.StartedAt.IsZero() {
+		startedAt = started.StartedAt.UTC()
+	}
+	execDeadline := startedAt.Add(workflowRunExecutionTimeout(wf, started.StepKey))
+	if derr := e.stores.Workflows.SetRunDeadline(ctx, started.ID, started.ExecutionEpoch, &execDeadline); derr == nil {
+		started.Deadline = &execDeadline
 	}
 
 	ev, _ := e.stores.Workflows.GetWorkflowEvent(ctx, started.EventID)

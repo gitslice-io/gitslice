@@ -949,16 +949,13 @@ func (s *WorkflowService) RerunRun(ctx context.Context, req *corev1.RerunRunRequ
 
 	nextID, _ := objectid.RandomID("wrun")
 	now := time.Now().UTC()
-	timeoutDur := workflowspec.DefaultTimeout
+	var wf workflowspec.CompiledWorkflow
 	if inv, ierr := s.Workflows.GetInvocation(ctx, run.InvocationID); ierr == nil {
 		if rev, rerr := s.Workflows.GetRevision(ctx, inv.RevisionDigest); rerr == nil {
-			var wf workflowspec.CompiledWorkflow
-			if json.Unmarshal([]byte(rev.CompiledSpecJSON), &wf) == nil && wf.TimeoutMS > 0 {
-				timeoutDur = time.Duration(wf.TimeoutMS) * time.Millisecond
-			}
+			_ = json.Unmarshal([]byte(rev.CompiledSpecJSON), &wf)
 		}
 	}
-	deadline := now.Add(timeoutDur)
+	deadline := queuedRunDeadline(now, workflowRunExecutionTimeout(wf, strings.TrimSpace(req.GetStepKey())))
 	nextRun := run
 	nextRun.ID = nextID
 	nextRun.Attempt = run.Attempt + 1

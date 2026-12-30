@@ -513,6 +513,7 @@ type WorkflowV2Store interface {
 	ListExpiredDispatches(ctx context.Context, now time.Time, limit int) ([]WorkflowLeaseRecord, error)
 	ListExpiredRunDeadlines(ctx context.Context, now time.Time, limit int) ([]WorkflowRunRecord, error)
 	ExpireStaleLease(ctx context.Context, runID string, epoch int, reason string) (bool, error)
+	SetRunDeadline(ctx context.Context, runID string, epoch int, deadline *time.Time) error
 	SetRunWaitingForSteps(ctx context.Context, runID string, epoch int, deadline *time.Time) error
 	ReleaseLeaseForCallback(ctx context.Context, runID string, epoch int, deadline time.Time) error
 	SetRunCallbackTokenHash(ctx context.Context, runID string, epoch int, tokenHash string) error

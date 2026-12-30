@@ -9,7 +9,6 @@ on:
 checks:
   github-ci:
     required: true
-    from: explicit
 secrets:
   GITHUB_TOKEN: GITSLICE_MIRROR
 network: [api.github.com]

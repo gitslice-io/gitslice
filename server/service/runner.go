@@ -503,7 +503,12 @@ func (s *RunnerService) claimAndPushRun(ctx context.Context, runner *corev1.Runn
 		return false
 	}
 	leaseID, _ := objectid.RandomID("wls")
-	wakeAt := time.Now().UTC().Add(defaultDispatchTTL)
+	execTimeout := workflowRunExecutionTimeout(wf, run.StepKey)
+	wakeDur := defaultDispatchTTL
+	if execTimeout > 0 && execTimeout < wakeDur {
+		wakeDur = execTimeout
+	}
+	wakeAt := time.Now().UTC().Add(wakeDur)
 	var pendingSeq int64
 	if s.engine != nil {
 		pendingSeq, _ = s.engine.preArmAlarm(ctx, wakeAt)
@@ -526,6 +531,17 @@ func (s *RunnerService) claimAndPushRun(ctx context.Context, runner *corev1.Runn
 		}
 		conn.UntrackRun(run.ID)
 		return false
+	}
+
+	// Reset the run deadline to started_at + execution timeout so queue wait time
+	// never eats into the workflow's execution budget.
+	startedAt := time.Now().UTC()
+	if claimed.StartedAt != nil && !claimed.StartedAt.IsZero() {
+		startedAt = claimed.StartedAt.UTC()
+	}
+	execDeadline := startedAt.Add(execTimeout)
+	if derr := s.Workflows.SetRunDeadline(ctx, claimed.ID, claimed.ExecutionEpoch, &execDeadline); derr == nil {
+		claimed.Deadline = &execDeadline
 	}
 
 	inv, _ := s.Workflows.GetInvocation(ctx, claimed.InvocationID)
@@ -707,13 +723,12 @@ func (s *RunnerService) buildRunnerAssignment(
 	}
 
 	// Inject authorized secrets into env (marking secret_env for redaction).
-	if canInjectRunSecrets(ctx, s.Workflows, inv, run) && len(wf.Secrets) > 0 && s.Slices != nil {
+	if canInjectRunSecrets(ctx, s.Workflows, inv, run) && (len(wf.Secrets) > 0 || len(wf.SecretBindings) > 0) && s.Slices != nil {
 		if vals, serr := s.Slices.SecretValuesAt(ctx, run.Folder); serr == nil {
-			for _, name := range wf.Secrets {
-				if val, ok := vals[name]; ok {
-					env[name] = val
-					a.SecretEnv = append(a.SecretEnv, name)
-				}
+			injected, names := resolveWorkflowSecrets(wf, vals)
+			for _, k := range names {
+				env[k] = injected[k]
+				a.SecretEnv = append(a.SecretEnv, k)
 			}
 		}
 	}

@@ -16,7 +16,6 @@ paths:
 checks:
   runner-cross-os:
     required: true
-    from: explicit
 secrets:
   GITHUB_TOKEN: GITSLICE_MIRROR
 network: [api.github.com]

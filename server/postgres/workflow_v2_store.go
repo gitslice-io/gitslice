@@ -605,12 +605,15 @@ func (s *WorkflowV2Store) ClaimRunnerRun(ctx context.Context, runID, runnerID, s
 	var parentRun, targetSlice, scopeHash, authDigest, supBy sql.NullString
 	var targetSliceVer sql.NullInt64
 	var isRoot bool
+	var createdAt time.Time
+	var existingDeadline sql.NullTime
 	if err := tx.QueryRowContext(ctx,
 		`select invocation_id, execution_target, phase, execution_epoch, is_root, parent_run_id, superseded_by_run_id,
-		        target_slice_id, target_slice_version, checkout_scope_hash, authority_digest
+		        target_slice_id, target_slice_version, checkout_scope_hash, authority_digest,
+		        created_at, deadline
 		 from workflow_runs where id = $1 for update`,
 		runID,
-	).Scan(&invID, &execTarget, &phase, &curEpoch, &isRoot, &parentRun, &supBy, &targetSlice, &targetSliceVer, &scopeHash, &authDigest); err != nil {
+	).Scan(&invID, &execTarget, &phase, &curEpoch, &isRoot, &parentRun, &supBy, &targetSlice, &targetSliceVer, &scopeHash, &authDigest, &createdAt, &existingDeadline); err != nil {
 		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
 	}
 	if execTarget != "runner" || phase != "queued" || supBy.Valid {
@@ -624,12 +627,24 @@ func (s *WorkflowV2Store) ClaimRunnerRun(ctx context.Context, runID, runnerID, s
 		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
 	}
 
+	now := time.Now().UTC()
+	var updatedDeadline *time.Time
+	if existingDeadline.Valid {
+		dl := existingDeadline.Time.UTC()
+		if origDur := dl.Sub(createdAt.UTC()); origDur > 0 {
+			if shifted := now.Add(origDur); shifted.After(dl) {
+				dl = shifted
+			}
+		}
+		updatedDeadline = &dl
+	}
+
 	newEpoch := curEpoch + 1
 	res, err := tx.ExecContext(ctx,
 		`update workflow_runs
-		 set phase = 'running', execution_epoch = $1, assigned_runner_id = $2, started_at = now(), updated_at = now()
-		 where id = $3 and execution_target = 'runner' and phase = 'queued' and execution_epoch = $4`,
-		newEpoch, runnerID, runID, curEpoch,
+		 set phase = 'running', execution_epoch = $1, assigned_runner_id = $2, started_at = $3, deadline = $4, updated_at = now()
+		 where id = $5 and execution_target = 'runner' and phase = 'queued' and execution_epoch = $6`,
+		newEpoch, runnerID, now, nullTimePtr(updatedDeadline), runID, curEpoch,
 	)
 	if err != nil {
 		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
@@ -638,7 +653,6 @@ func (s *WorkflowV2Store) ClaimRunnerRun(ctx context.Context, runID, runnerID, s
 		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, storage.ErrConflict
 	}
 
-	now := time.Now().UTC()
 	dispExp := now.Add(dispatchTTL)
 	leaseExp := now.Add(leaseTTL)
 	qLease := s.dialect.UpsertDoUpdateSQL(
@@ -688,12 +702,15 @@ func (s *WorkflowV2Store) StartHostedRun(ctx context.Context, runID, leaseID str
 	var parentRun, targetSlice, scopeHash, authDigest, supBy sql.NullString
 	var targetSliceVer sql.NullInt64
 	var isRoot bool
+	var createdAt time.Time
+	var existingDeadline sql.NullTime
 	if err := tx.QueryRowContext(ctx,
 		`select invocation_id, execution_target, phase, execution_epoch, is_root, parent_run_id, superseded_by_run_id,
-		        target_slice_id, target_slice_version, checkout_scope_hash, authority_digest
+		        target_slice_id, target_slice_version, checkout_scope_hash, authority_digest,
+		        created_at, deadline
 		 from workflow_runs where id = $1 for update`,
 		runID,
-	).Scan(&invID, &execTarget, &phase, &curEpoch, &isRoot, &parentRun, &supBy, &targetSlice, &targetSliceVer, &scopeHash, &authDigest); err != nil {
+	).Scan(&invID, &execTarget, &phase, &curEpoch, &isRoot, &parentRun, &supBy, &targetSlice, &targetSliceVer, &scopeHash, &authDigest, &createdAt, &existingDeadline); err != nil {
 		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
 	}
 	if execTarget != "hosted" || phase != "queued" || supBy.Valid {
@@ -706,12 +723,24 @@ func (s *WorkflowV2Store) StartHostedRun(ctx context.Context, runID, leaseID str
 		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
 	}
 
+	now := time.Now().UTC()
+	var updatedDeadline *time.Time
+	if existingDeadline.Valid {
+		dl := existingDeadline.Time.UTC()
+		if origDur := dl.Sub(createdAt.UTC()); origDur > 0 {
+			if shifted := now.Add(origDur); shifted.After(dl) {
+				dl = shifted
+			}
+		}
+		updatedDeadline = &dl
+	}
+
 	newEpoch := curEpoch + 1
 	res, err := tx.ExecContext(ctx,
 		`update workflow_runs
-		 set phase = 'running', execution_epoch = $1, started_at = now(), updated_at = now()
-		 where id = $2 and execution_target = 'hosted' and phase = 'queued' and execution_epoch = $3`,
-		newEpoch, runID, curEpoch,
+		 set phase = 'running', execution_epoch = $1, started_at = $2, deadline = $3, updated_at = now()
+		 where id = $4 and execution_target = 'hosted' and phase = 'queued' and execution_epoch = $5`,
+		newEpoch, now, nullTimePtr(updatedDeadline), runID, curEpoch,
 	)
 	if err != nil {
 		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
@@ -720,7 +749,7 @@ func (s *WorkflowV2Store) StartHostedRun(ctx context.Context, runID, leaseID str
 		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, storage.ErrConflict
 	}
 
-	leaseExp := time.Now().UTC().Add(leaseTTL)
+	leaseExp := now.Add(leaseTTL)
 	qLease := s.dialect.UpsertDoUpdateSQL(
 		"workflow_execution_leases",
 		[]string{"run_id", "execution_epoch", "lease_id", "dispatch_state", "dispatch_expires_at", "lease_state", "lease_expires_at"},

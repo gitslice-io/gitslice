@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -333,5 +334,295 @@ checks:
 	}
 	if !foundGen2Unit {
 		t.Fatalf("expected new payment/unit invocation bound to Gen-2 %q after policy change; runs=%+v", subj4.ActiveRequirementSetID, runsAfter)
+	}
+}
+
+// TestWorkflowRequirementSetUsesTemplateExplicitCheckAcrossGenerations verifies
+// that a uses: template workflow with producer_mode=explicit records the same
+// expanded ProducerRevisionDigest on CheckRequirementRecord and WorkflowInvocationRecord,
+// projects explicit ReportCheck verdicts cleanly across unrelated main-head
+// generation advances, carries over passed evidence when template content is
+// unchanged, and invalidates cleanly when the template script changes.
+func TestWorkflowRequirementSetUsesTemplateExplicitCheckAcrossGenerations(t *testing.T) {
+	dispatchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer dispatchSrv.Close()
+
+	mem, handlers, engine, aliceCtx := setupWorkflowV2TestEnv(t, dispatchSrv.URL, "reqset-tpl-secret")
+	mem.AddAccountRole("user_alice", "acme", "owner")
+
+	baseCommit := commitFilesToMain(t, aliceCtx, handlers, map[string]string{
+		"/acme/payment/templates/github-actions-ci.yaml": `version: 2
+kind: template
+description: Wait for GitHub Actions checks
+inputs:
+  check_name:
+    type: string
+    required: true
+  poll_interval_seconds:
+    type: string
+    default: "15"
+runs_on: hosted
+worker:
+  entry: index.js
+`,
+		"/acme/payment/templates/index.js": "export default { async onEvent() { return 'v1'; } };\n",
+		"/acme/payment/.gitslice/workflows/github-ci.yaml": `version: 2
+on:
+  changeset.mirrored:
+    mirror_required: true
+    paths: ["**/*.go"]
+checks:
+  github-ci:
+    required: true
+    from: explicit
+uses: //acme/payment/templates/github-actions-ci
+with:
+  check_name: github-ci
+`,
+		"/acme/payment/app.go":         "package payment\nconst V = 1\n",
+		"/acme/payment/docs/readme.md": "v1\n",
+	})
+	projectWorkflowsAtHead(t, aliceCtx, mem, engine, baseCommit)
+
+	sliceRef := &corev1.SliceRef{Account: "acme", Slice: "payment"}
+	sliceObj, err := handlers.Slice.ResolveSlice(aliceCtx, &corev1.ResolveSliceRequest{Ref: sliceRef})
+	if err != nil {
+		t.Fatalf("ResolveSlice: %v", err)
+	}
+	sliceID := sliceObj.GetId()
+	cs, err := handlers.Changeset.CreateChangeset(aliceCtx, &corev1.CreateChangesetRequest{
+		AuthoringSlice: sliceRef,
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   baseCommit,
+		Title:          "uses template explicit check regression",
+	})
+	if err != nil {
+		t.Fatalf("CreateChangeset: %v", err)
+	}
+	blobResp, err := handlers.Blob.UploadBlob(aliceCtx, &corev1.UploadBlobRequest{
+		Data:  []byte("package payment\nconst V = 2\n"),
+		Slice: sliceRef,
+	})
+	if err != nil {
+		t.Fatalf("UploadBlob: %v", err)
+	}
+	ps, err := handlers.Changeset.UpdateChangeset(aliceCtx, &corev1.UpdateChangesetRequest{
+		ChangesetId:  cs.GetId(),
+		BaseCommitId: baseCommit,
+		FileEdits: []*corev1.FileEdit{{
+			Op:          "upsert",
+			Path:        "/acme/payment/app.go",
+			BlobId:      blobResp.GetBlobId(),
+			ContentHash: blobResp.GetContentHash(),
+			Mode:        0o100644,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("UpdateChangeset: %v", err)
+	}
+	psID := ps.GetId()
+	cs, err = handlers.Changeset.GetChangeset(aliceCtx, &corev1.GetChangesetRequest{ChangesetId: cs.GetId()})
+	if err != nil {
+		t.Fatalf("GetChangeset: %v", err)
+	}
+	entities := storage.EventEntities{Changeset: cs, Slice: sliceObj}
+
+	// 1. changeset.updated evaluates requirements (payment/github-ci is required, not yet launched).
+	if err := engine.FanOut(aliceCtx, storage.Event{
+		ID:             "evt_tpl_1",
+		Kind:           storage.EventChangesetUpdated,
+		AccountID:      "acme",
+		ActorSubjectID: "user_alice",
+		SliceID:        sliceID,
+		ChangesetID:    cs.GetId(),
+		PatchsetID:     psID,
+		CommitID:       baseCommit,
+		TargetRef:      storage.DefaultTargetRef,
+	}, entities, nil); err != nil {
+		t.Fatalf("FanOut(changeset.updated): %v", err)
+	}
+	subj1, err := mem.Workflows.GetValidationSubjectByPatchset(aliceCtx, cs.GetId(), psID)
+	if err != nil {
+		t.Fatalf("GetValidationSubjectByPatchset: %v", err)
+	}
+	_, reqs1, err := mem.Workflows.GetRequirementSet(aliceCtx, subj1.ActiveRequirementSetID)
+	if err != nil || len(reqs1) != 1 {
+		t.Fatalf("GetRequirementSet(gen1) = (%+v, %v), want 1 requirement", reqs1, err)
+	}
+
+	// 2. changeset.mirrored launches payment/github-ci on the same RequirementSet.
+	if err := engine.FanOut(aliceCtx, storage.Event{
+		ID:             "evt_tpl_2",
+		Kind:           storage.EventChangesetMirrored,
+		AccountID:      "acme",
+		ActorSubjectID: "user_alice",
+		SliceID:        sliceID,
+		ChangesetID:    cs.GetId(),
+		PatchsetID:     psID,
+		CommitID:       baseCommit,
+		TargetRef:      storage.DefaultTargetRef,
+	}, entities, nil); err != nil {
+		t.Fatalf("FanOut(changeset.mirrored): %v", err)
+	}
+	runs, _, err := mem.Workflows.ListRuns(aliceCtx, storage.WorkflowRunFilter{
+		ChangesetID: cs.GetId(),
+		PatchsetID:  psID,
+		Limit:       10,
+	})
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("ListRuns = (%+v, %v), want 1 run", runs, err)
+	}
+	ghRun := runs[0]
+	if ghRun.TemplateID != "//acme/payment/templates/github-actions-ci" {
+		t.Fatalf("ghRun.TemplateID = %q, want //acme/payment/templates/github-actions-ci", ghRun.TemplateID)
+	}
+	var gotInputs map[string]string
+	if err := json.Unmarshal([]byte(ghRun.InputsJSON), &gotInputs); err != nil {
+		t.Fatalf("unmarshal ghRun.InputsJSON (%q): %v", ghRun.InputsJSON, err)
+	}
+	if gotInputs["check_name"] != "github-ci" || gotInputs["poll_interval_seconds"] != "15" {
+		t.Fatalf("merged template inputs = %+v, want check_name=github-ci and poll_interval_seconds=15", gotInputs)
+	}
+	ghInv, err := mem.Workflows.GetInvocation(aliceCtx, ghRun.InvocationID)
+	if err != nil {
+		t.Fatalf("GetInvocation: %v", err)
+	}
+	if ghInv.RevisionDigest != reqs1[0].ProducerRevisionDigest {
+		t.Fatalf("uses: template revision digest mismatch: inv=%q req=%q", ghInv.RevisionDigest, reqs1[0].ProducerRevisionDigest)
+	}
+
+	// Start the hosted run while on the initial generation.
+	started, err := handlers.WorkflowRun.StartRun(context.Background(), &corev1.StartWorkflowRunRequest{
+		RunId:         ghRun.ID,
+		DispatcherKey: "reqset-tpl-secret",
+	})
+	if err != nil {
+		t.Fatalf("StartRun(github-ci): %v", err)
+	}
+
+	// 3. An unrelated commit lands on main while payment/github-ci is in flight,
+	// advancing PolicyCommitID and creating the next RequirementSet generation.
+	unrelatedHead := commitFilesToMain(t, aliceCtx, handlers, map[string]string{
+		"/acme/payment/docs/readme.md": "v2 unrelated main commit\n",
+	})
+	projectWorkflowsAtHead(t, aliceCtx, mem, engine, unrelatedHead)
+	if err := engine.FanOut(aliceCtx, storage.Event{
+		ID:             "evt_tpl_3",
+		Kind:           storage.EventChangesetUpdated,
+		AccountID:      "acme",
+		ActorSubjectID: "user_alice",
+		SliceID:        sliceID,
+		ChangesetID:    cs.GetId(),
+		PatchsetID:     psID,
+		CommitID:       unrelatedHead,
+		TargetRef:      storage.DefaultTargetRef,
+	}, entities, nil); err != nil {
+		t.Fatalf("FanOut(unrelated head): %v", err)
+	}
+	subj2, err := mem.Workflows.GetValidationSubjectByPatchset(aliceCtx, cs.GetId(), psID)
+	if err != nil {
+		t.Fatalf("GetValidationSubjectByPatchset(gen2): %v", err)
+	}
+	if subj2.ActiveGeneration != subj1.ActiveGeneration+1 {
+		t.Fatalf("expected generation bump on new PolicyCommitID: got %d, want %d", subj2.ActiveGeneration, subj1.ActiveGeneration+1)
+	}
+	_, reqs2, err := mem.Workflows.GetRequirementSet(aliceCtx, subj2.ActiveRequirementSetID)
+	if err != nil || len(reqs2) != 1 {
+		t.Fatalf("GetRequirementSet(gen2) = (%+v, %v)", reqs2, err)
+	}
+	if reqs2[0].ProducerRevisionDigest != ghInv.RevisionDigest {
+		t.Fatalf("unrelated main commit churned uses: ProducerRevisionDigest: gen2=%q inv=%q", reqs2[0].ProducerRevisionDigest, ghInv.RevisionDigest)
+	}
+
+	// In-flight run reports explicit check passed and finishes -> MUST land on active Gen 2!
+	if _, err := handlers.WorkflowRun.ReportCheck(context.Background(), &corev1.ReportWorkflowCheckRequest{
+		RunToken: started.GetRunToken(),
+		CheckKey: "github-ci",
+		Status:   "passed",
+		Summary:  "6/6 GitHub Actions jobs passed",
+	}); err != nil {
+		t.Fatalf("ReportCheck(github-ci) across generation advance: %v", err)
+	}
+	if _, err := handlers.WorkflowRun.FinishRun(context.Background(), &corev1.FinishWorkflowRunRequest{
+		RunToken:   started.GetRunToken(),
+		Conclusion: "success",
+	}); err != nil {
+		t.Fatalf("FinishRun(github-ci): %v", err)
+	}
+
+	checks2, err := handlers.Check.ListChecks(aliceCtx, &corev1.ListChecksRequest{
+		ChangesetId: cs.GetId(),
+		PatchsetId:  psID,
+	})
+	if err != nil {
+		t.Fatalf("ListChecks(gen2): %v", err)
+	}
+	if len(checks2.GetChecks()) != 1 || checks2.GetChecks()[0].GetStatus() != "passed" {
+		t.Fatalf("checks after explicit ReportCheck on gen2 = %+v, want payment/github-ci=passed", checks2.GetChecks())
+	}
+	ready, failing, pending, err := mem.Workflows.EvaluateSubjectReadiness(aliceCtx, subj2.ID, subj2.ActiveGeneration, unrelatedHead)
+	if err != nil || !ready || len(failing) != 0 || len(pending) != 0 {
+		t.Fatalf("EvaluateSubjectReadiness(gen2) = (ready=%v, failing=%v, pending=%v, err=%v), want ready=true", ready, failing, pending, err)
+	}
+
+	// 4. Another unrelated main commit advances to Gen 3 -> prior passed evidence
+	// from Gen 2 MUST carry over automatically because expanded ProducerRevisionDigest matches!
+	unrelatedHead2 := commitFilesToMain(t, aliceCtx, handlers, map[string]string{
+		"/acme/payment/docs/readme.md": "v3 unrelated main commit\n",
+	})
+	projectWorkflowsAtHead(t, aliceCtx, mem, engine, unrelatedHead2)
+	if err := engine.FanOut(aliceCtx, storage.Event{
+		ID:             "evt_tpl_4",
+		Kind:           storage.EventChangesetUpdated,
+		AccountID:      "acme",
+		ActorSubjectID: "user_alice",
+		SliceID:        sliceID,
+		ChangesetID:    cs.GetId(),
+		PatchsetID:     psID,
+		CommitID:       unrelatedHead2,
+		TargetRef:      storage.DefaultTargetRef,
+	}, entities, nil); err != nil {
+		t.Fatalf("FanOut(unrelated head 2): %v", err)
+	}
+	subj3, err := mem.Workflows.GetValidationSubjectByPatchset(aliceCtx, cs.GetId(), psID)
+	if err != nil {
+		t.Fatalf("GetValidationSubjectByPatchset(gen3): %v", err)
+	}
+	ready3, failing3, pending3, err := mem.Workflows.EvaluateSubjectReadiness(aliceCtx, subj3.ID, subj3.ActiveGeneration, unrelatedHead2)
+	if err != nil || !ready3 || len(failing3) != 0 || len(pending3) != 0 {
+		t.Fatalf("EvaluateSubjectReadiness(gen3 carryover) = (ready=%v, failing=%v, pending=%v, err=%v), want ready=true", ready3, failing3, pending3, err)
+	}
+
+	// 5. Modifying the template script on main MUST change ProducerRevisionDigest,
+	// invalidate the old verdict, and refuse to project the stale Gen-1 run onto Gen 4.
+	tplChangedHead := commitFilesToMain(t, aliceCtx, handlers, map[string]string{
+		"/acme/payment/templates/index.js": "export default { async onEvent() { return 'v2-changed'; } };\n",
+	})
+	projectWorkflowsAtHead(t, aliceCtx, mem, engine, tplChangedHead)
+	if err := engine.FanOut(aliceCtx, storage.Event{
+		ID:             "evt_tpl_5",
+		Kind:           storage.EventChangesetUpdated,
+		AccountID:      "acme",
+		ActorSubjectID: "user_alice",
+		SliceID:        sliceID,
+		ChangesetID:    cs.GetId(),
+		PatchsetID:     psID,
+		CommitID:       tplChangedHead,
+		TargetRef:      storage.DefaultTargetRef,
+	}, entities, nil); err != nil {
+		t.Fatalf("FanOut(template changed): %v", err)
+	}
+	subj4, err := mem.Workflows.GetValidationSubjectByPatchset(aliceCtx, cs.GetId(), psID)
+	if err != nil {
+		t.Fatalf("GetValidationSubjectByPatchset(gen4): %v", err)
+	}
+	if got := engine.resolveCheckTargetRequirementSetID(aliceCtx, ghRun, ghInv, "payment/github-ci"); got != ghInv.RequirementSetID {
+		t.Fatalf("stale run after template script change resolved to %q, must stay pinned to %q", got, ghInv.RequirementSetID)
+	}
+	ready4, _, pending4, err := mem.Workflows.EvaluateSubjectReadiness(aliceCtx, subj4.ID, subj4.ActiveGeneration, tplChangedHead)
+	if err != nil || ready4 || len(pending4) != 1 || pending4[0] != "payment/github-ci" {
+		t.Fatalf("EvaluateSubjectReadiness(gen4 after template change) = (ready=%v, pending=%v, err=%v), want ready=false pending=[payment/github-ci]", ready4, pending4, err)
 	}
 }
