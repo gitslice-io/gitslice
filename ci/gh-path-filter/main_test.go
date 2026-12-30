@@ -16,16 +16,16 @@ func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadJobPatterns: %v", err)
 	}
-	rootProto, err := loadAutomationsProto(repoRoot, "")
+	rootWFs, err := loadFolderWorkflows(context.Background(), repoRoot, "")
 	if err != nil {
-		t.Fatalf("loadAutomationsProto: %v", err)
+		t.Fatalf("loadFolderWorkflows: %v", err)
 	}
 	for jobKey, group := range rootCheckGroups {
 		for _, checkName := range group.checkNames {
-			auto := rootProto.GetAutomations()[checkName]
-			for _, pat := range auto.GetPaths() {
+			wf := rootWFs[checkName]
+			for _, pat := range workflowPaths(wf) {
 				if !slices.Contains(rules[jobKey], pat) {
-					t.Errorf("job %q missing proto path %q from automation %q (got %v)", jobKey, pat, checkName, rules[jobKey])
+					t.Errorf("job %q missing proto path %q from check %q (got %v)", jobKey, pat, checkName, rules[jobKey])
 				}
 			}
 		}
@@ -50,6 +50,16 @@ func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
 		{
 			name:  "postgres store triggers mysql and tidb too",
 			files: []string{"server/postgres/store.go"},
+			want:  []string{"go", "mysql", "postgres", "tidb"},
+		},
+		{
+			name:  "workflow engine change triggers mysql and tidb too",
+			files: []string{"server/service/workflow_engine.go"},
+			want:  []string{"go", "mysql", "postgres", "tidb"},
+		},
+		{
+			name:  "workflow scheduler change triggers mysql and tidb too",
+			files: []string{"server/internal/workflows/scheduler.go"},
 			want:  []string{"go", "mysql", "postgres", "tidb"},
 		},
 		{
@@ -112,7 +122,7 @@ func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
 	}
 }
 
-func TestEvaluateJobsUnifiedConfigAndSplitAutomations(t *testing.T) {
+func TestEvaluateJobsUnifiedConfigAndSplitWorkflows(t *testing.T) {
 	dir := t.TempDir()
 	mustWrite := func(rel, content string) {
 		t.Helper()
@@ -125,7 +135,11 @@ func TestEvaluateJobsUnifiedConfigAndSplitAutomations(t *testing.T) {
 		}
 	}
 
-	mustWrite(".gitslice/config.yaml", `version: 1
+	mustWrite(".gitslice/config.yaml", `version: 2
+defaults:
+  runs_on: pool
+  container:
+    image: golang:1.24
 checks:
   gofmt:
     paths: ["**/*.go"]
@@ -152,14 +166,25 @@ checks:
     paths: ["server/**"]
     run: "go test ./server/..."
 `)
-	mustWrite(".gitslice/automations/db.yaml", `version: 1
+	mustWrite(".gitslice/workflows/e2e-mysql.yaml", `version: 2
+on:
+  changeset:
+    paths: ["server/postgres/**"]
 checks:
   e2e-mysql:
+    required: true
+bash:
+  run: "go test ./postgres"
+`)
+	mustWrite(".gitslice/workflows/e2e-tidb.yaml", `version: 2
+on:
+  changeset:
     paths: ["server/postgres/**"]
-    run: "go test -tags mysql ./..."
+checks:
   e2e-tidb:
-    paths: ["server/postgres/**"]
-    run: "go test -tags tidb ./..."
+    required: true
+bash:
+  run: "go test ./postgres"
 `)
 
 	got, err := evaluateJobs(context.Background(), dir, []string{"server/postgres/store.go"}, false)
@@ -175,8 +200,8 @@ checks:
 		t.Errorf("expected proto=false, got %+v", got)
 	}
 
-	// Touching .gitslice/config.yaml or a split automation file forces all jobs.
-	for _, cfgFile := range []string{".gitslice/config.yaml", ".gitslice/automations/db.yaml"} {
+	// Touching .gitslice/config.yaml or a split workflow file forces all jobs.
+	for _, cfgFile := range []string{".gitslice/config.yaml", ".gitslice/workflows/e2e-mysql.yaml"} {
 		all, err := evaluateJobs(context.Background(), dir, []string{cfgFile}, false)
 		if err != nil {
 			t.Fatalf("evaluateJobs(%s): %v", cfgFile, err)

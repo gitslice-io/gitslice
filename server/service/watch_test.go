@@ -268,8 +268,8 @@ func TestWatchEventsAndRunnerConnectAuthzIsolation(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Runners:        mem.Runners,
-		Workflows:        mem.Workflows,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
 		Notifications: mem.Notifications,
 	}, mem.Objects, nil)
 
@@ -407,8 +407,8 @@ func TestWatchEventsCrossReplicaClusterBus(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Runners:        mem.Runners,
-		Workflows:        mem.Workflows,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
 		Notifications: mem.Notifications,
 	}
 	podA := New(baseStores, mem.Objects, nil, Options{ClusterBus: busA})
@@ -492,8 +492,8 @@ func TestWatchEventsCrossReplicaSliceRunnerAndLogs(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Runners:        mem.Runners,
-		Workflows:        mem.Workflows,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
 		Notifications: mem.Notifications,
 	}
 	podA := New(baseStores, mem.Objects, nil, Options{ClusterBus: busA})
@@ -624,8 +624,8 @@ func TestRunnerConnectUnifiedSubscribeEventsTopicsAndAuthz(t *testing.T) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Runners:        mem.Runners,
-		Workflows:        mem.Workflows,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
 		Notifications: mem.Notifications,
 	}, mem.Objects, nil)
 

@@ -24,8 +24,8 @@ func newPhase3Handlers(t *testing.T) (*memory.Stores, *Handlers) {
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Runners:        mem.Runners,
-		Workflows:        mem.Workflows,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
 		Issues:        mem.Issues,
 		Notifications: mem.Notifications,
 	}, mem.Objects, nil)

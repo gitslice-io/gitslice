@@ -125,9 +125,9 @@ func RunChangesetCreateWithOptions(app clibase.App, deps Deps, ctx context.Conte
 		return err
 	}
 	patchset, err := changesetClient.UpdateChangeset(callCtx, &corev1.UpdateChangesetRequest{
-		ChangesetId:      cs.Id,
-		BaseCommitId:     state.BaseCommitID,
-		FileEdits:        edits,
+		ChangesetId:       cs.Id,
+		BaseCommitId:      state.BaseCommitID,
+		FileEdits:         edits,
 		ConversationId:    ws.ConversationID,
 		LocalAttestations: localAttestations,
 	})
@@ -652,9 +652,9 @@ func RunStackCreateWithVerify(app clibase.App, deps Deps, ctx context.Context, o
 		return err
 	}
 	updateReq := &corev1.UpdateChangesetRequest{
-		ChangesetId:      cs.Id,
-		BaseCommitId:     baseCommitID,
-		FileEdits:        edits,
+		ChangesetId:       cs.Id,
+		BaseCommitId:      baseCommitID,
+		FileEdits:         edits,
 		ConversationId:    ws.ConversationID,
 		LocalAttestations: localAttestations,
 	}

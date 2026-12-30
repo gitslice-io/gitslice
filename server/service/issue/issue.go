@@ -23,10 +23,10 @@ import (
 // Changeset create/update syncs referenced issue links and submit auto-closes
 // any open issues linked with a closing keyword.
 type Service struct {
-	Auth   storage.AuthStore
-	Slices storage.SliceStore
+	Auth    storage.AuthStore
+	Slices  storage.SliceStore
 	Runners storage.RunnerStore
-	Issues storage.IssueStore
+	Issues  storage.IssueStore
 	// OnSliceEvent is invoked best-effort after a durable issue mutation to
 	// fan out live slice-scoped events without coupling package issue to
 	// sibling domain services.

@@ -99,9 +99,9 @@ func (s *RunnerStore) SetRunnerStatus(ctx context.Context, runnerID, status stri
 }
 
 func (s *RunnerStore) SetRunnerStandby(ctx context.Context, runnerID string, until time.Time) error {
-	var at any
+	var at sql.NullTime
 	if !until.IsZero() {
-		at = until.UTC()
+		at = sql.NullTime{Time: until.UTC(), Valid: true}
 	}
 	_, err := s.db.ExecContext(ctx, `update runners set standby_until = $2 where id = $1`, runnerID, at)
 	return err
@@ -390,11 +390,12 @@ func (s *RunnerStore) SetAccountRunnerPool(ctx context.Context, account string, 
 }
 
 func (s *RunnerStore) ListAccountsByRunnerPool(ctx context.Context, runnerIDs []string) (map[string][]string, error) {
-	if len(runnerIDs) == 0 {
+	ids := dedupeNonEmptyStrings(runnerIDs)
+	if len(ids) == 0 {
 		return nil, nil
 	}
 	out := map[string][]string{}
-	err := sqldb.ChunkSlice(runnerIDs, 1000, func(chunk []string) error {
+	err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
 		rows, err := s.db.QueryContext(ctx, `
 			select runner_id, account_id
@@ -478,11 +479,12 @@ func (s *RunnerStore) SetSliceRunnerPool(ctx context.Context, sliceID string, ru
 }
 
 func (s *RunnerStore) ListSliceIDsByRunnerPool(ctx context.Context, runnerIDs []string) (map[string][]string, error) {
-	if len(runnerIDs) == 0 {
+	ids := dedupeNonEmptyStrings(runnerIDs)
+	if len(ids) == 0 {
 		return nil, nil
 	}
 	out := map[string][]string{}
-	err := sqldb.ChunkSlice(runnerIDs, 1000, func(chunk []string) error {
+	err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
 		rows, err := s.db.QueryContext(ctx, `
 			select p.runner_id, p.slice_id

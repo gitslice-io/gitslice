@@ -34,7 +34,7 @@ func (d *fakeDispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mac.Write([]byte("dispatch"))
 	mac.Write([]byte{0})
 	mac.Write(body)
-	if r.URL.Path != "/dispatch" || !hmac.Equal([]byte(r.Header.Get("X-Gitslice-Dispatch-Signature")), []byte(hex.EncodeToString(mac.Sum(nil)))) {
+	if r.URL.Path != "/run" || !hmac.Equal([]byte(r.Header.Get("X-Gitslice-Dispatch-Signature")), []byte(hex.EncodeToString(mac.Sum(nil)))) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}

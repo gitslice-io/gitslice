@@ -29,14 +29,14 @@ const (
 // while keeping ViewDetails, ReadLogs, ReadArtifacts, Cancel, and Rerun false
 // until the caller also has explicit access to the defining folder.
 type RunAccess struct {
-	ViewSummary   bool
-	ViewDetails   bool
-	ReadLogs      bool
-	ReadArtifacts bool
+	ViewSummary               bool
+	ViewDetails               bool
+	ReadLogs                  bool
+	ReadArtifacts             bool
 	ReadConfidentialArtifacts bool
-	Cancel        bool
-	Rerun         bool
-	AuthzTier     string
+	Cancel                    bool
+	Rerun                     bool
+	AuthzTier                 string
 }
 
 // AllowedActions converts RunAccess into the server-computed proto AllowedActions projection.

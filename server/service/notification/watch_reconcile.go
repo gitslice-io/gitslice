@@ -1148,14 +1148,14 @@ func (st *watchSessionState) tailLogRun(ctx context.Context, runID string, initi
 		if minRetained > 1 && afterSeq+1 < minRetained {
 			droppedThrough := minRetained - 1
 			if err := st.sendEvent(&corev1.WatchEvent{
-				Kind:                   "run.log.gap",
-				RunId:                  runID,
-				ChangesetId:            meta.changesetID,
-				Account:                meta.account,
-				EntityId:               runID,
+				Kind:                    "run.log.gap",
+				RunId:                   runID,
+				ChangesetId:             meta.changesetID,
+				Account:                 meta.account,
+				EntityId:                runID,
 				LogGapDroppedThroughSeq: droppedThrough,
-				LogGapReason:           "window_evicted",
-				Summary:                fmt.Sprintf("log chunks through seq %d evicted from live window", droppedThrough),
+				LogGapReason:            "window_evicted",
+				Summary:                 fmt.Sprintf("log chunks through seq %d evicted from live window", droppedThrough),
 			}); err != nil {
 				return err
 			}

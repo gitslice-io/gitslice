@@ -121,21 +121,21 @@ func (d *Dispatcher) loadContext(ctx context.Context, event storage.Event) (*eve
 
 // Payload is the JSON body delivered to a trigger.
 type Payload struct {
-	ID        string               `json:"id"`
-	Event     string               `json:"event"`
-	CreatedAt string               `json:"created_at"`
-	Slice     *PayloadSlice        `json:"slice,omitempty"`
-	Sender    *PayloadUser         `json:"sender,omitempty"`
-	Tag       *PayloadTag          `json:"tag,omitempty"`
-	Changeset *PayloadChangeset    `json:"changeset,omitempty"`
+	ID          string               `json:"id"`
+	Event       string               `json:"event"`
+	CreatedAt   string               `json:"created_at"`
+	Slice       *PayloadSlice        `json:"slice,omitempty"`
+	Sender      *PayloadUser         `json:"sender,omitempty"`
+	Tag         *PayloadTag          `json:"tag,omitempty"`
+	Changeset   *PayloadChangeset    `json:"changeset,omitempty"`
 	Commit      *PayloadCommit       `json:"commit,omitempty"`
 	WorkflowRun *PayloadWorkflowRun  `json:"workflow_run,omitempty"`
 	Check       *PayloadCheck        `json:"check,omitempty"`
 	Mirror      *PayloadMirror       `json:"mirror,omitempty"`
-	Issue     *PayloadIssue        `json:"issue,omitempty"`
-	Comment   *PayloadIssueComment `json:"comment,omitempty"`
-	Schedule  *PayloadSchedule     `json:"schedule,omitempty"`
-	Webhook   *PayloadWebhook      `json:"webhook,omitempty"`
+	Issue       *PayloadIssue        `json:"issue,omitempty"`
+	Comment     *PayloadIssueComment `json:"comment,omitempty"`
+	Schedule    *PayloadSchedule     `json:"schedule,omitempty"`
+	Webhook     *PayloadWebhook      `json:"webhook,omitempty"`
 }
 
 type PayloadIssue struct {

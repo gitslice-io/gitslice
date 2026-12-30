@@ -156,8 +156,8 @@ func TestConnectHTTPHandlerServesAPI(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, tracker)
 	resolve := func(ctx context.Context, token string) (*authctx.Principal, error) {
 		if token == "token_123" {
@@ -203,8 +203,8 @@ func TestConnectServesSecrets(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil)
 	resolve := func(ctx context.Context, token string) (*authctx.Principal, error) {
 		if token == "token_123" {
@@ -251,8 +251,8 @@ func TestCombinedServerHandlerTracksActivityInsideH2C(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil)
 	resolve := func(ctx context.Context, token string) (*authctx.Principal, error) {
 		if token == "token_123" {

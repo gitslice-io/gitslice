@@ -241,6 +241,40 @@ func TestBuildReadinessSummaryExternalCIApprovalAndSecretGates(t *testing.T) {
 		}
 	})
 
+	t.Run("admin changeset modifying sensitive config path is not misclassified as secrets_allowance", func(t *testing.T) {
+		cs := &corev1.Changeset{
+			Id:                "cs_4bdb764d89563134",
+			Status:            "draft",
+			CurrentPatchsetId: "ps_1",
+			Patchsets: []*corev1.Patchset{
+				{
+					Id:           "ps_1",
+					Number:       1,
+					ChangedPaths: []string{"/gitslice/src/.gitslice/config.yaml"},
+				},
+			},
+			ApprovalStatus: &corev1.ApprovalStatus{
+				Requirements: []*corev1.ApprovalRequirement{
+					{Kind: "gitslice_config", Satisfied: true},
+				},
+			},
+			SubmitRequirements: &corev1.SubmitRequirements{
+				RequiredChecks: []string{"src/build", "src/github-ci"},
+			},
+		}
+		summary := BuildReadinessSummary(cs, ReadinessData{
+			Verdicts: []*corev1.CheckVerdict{
+				{CheckKey: "src/build", PatchsetId: "ps_1", Status: "pending", Required: true},
+				{CheckKey: "src/github-ci", PatchsetId: "ps_1", Status: "pending", Required: true},
+			},
+		})
+		for _, b := range summary.Blockers {
+			if b.Kind == "secrets_allowance" {
+				t.Fatalf("admin changeset with satisfied config approval should not surface secrets_allowance blocker: %+v", summary.Blockers)
+			}
+		}
+	})
+
 	t.Run("secrets_approval_required true surfaces secrets_allowance and clears once approved", func(t *testing.T) {
 		cs := &corev1.Changeset{
 			Id:                "cs_4e7e435a970c3036",

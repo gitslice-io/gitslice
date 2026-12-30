@@ -46,9 +46,9 @@ Run from `gitslice/src/`:
 # Full real PostgreSQL storage suite
 (cd server && GITSLICE_TEST_DATABASE_URL="postgres://..." GOWORK=off go test -count=1 ./postgres)
 
-# Real MySQL 8 / TiDB migration and conformance suite
+# Real MySQL 8 / TiDB migration, conformance, and workflow acceptance suite
 (cd server && GITSLICE_TEST_MYSQL_URL="mysql://root:gitslice@127.0.0.1:3306/gitslice_test" \
-  GOWORK=off go test -count=1 ./postgres -run "TestNormalizeMySQLDSN|TestMySQL")
+  GOWORK=off go test -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL|MySQL$')
 ```
 
 When changing submit, conflict detection, locking, or schema migrations, also run `GITSLICE_TEST_DATABASE_URL=... go test -count=1 ./tests/cli ./tests/rpc`.

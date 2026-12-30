@@ -11,8 +11,8 @@ import (
 
 	"gitslice.io/gitslice/contracts/gitslicecfg"
 	"gitslice.io/gitslice/contracts/mergerules"
-	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/contracts/workflowspec"
+	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
 )
 

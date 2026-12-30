@@ -199,9 +199,9 @@ func TestMigrateSkipsSquashedBaselineOnUpgradedLegacyDatabase(t *testing.T) {
 	ctx, store := newPostgresTestStore(t)
 
 	// Simulate an existing production DB that was upgraded through legacy
-	// 0001..0079 before the squash: 0079_portable_columns.sql is present,
-	// 0001_baseline.sql is not yet recorded.
-	if _, err := store.db.ExecContext(ctx, `delete from schema_migrations`); err != nil {
+	// 0001..0079 before the squash (with post-baseline 0080+ already applied):
+	// 0079_portable_columns.sql is present, 0001_baseline.sql is not yet recorded.
+	if _, err := store.db.ExecContext(ctx, `delete from schema_migrations where filename = $1`, baselineMigrationName); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.db.ExecContext(ctx, `

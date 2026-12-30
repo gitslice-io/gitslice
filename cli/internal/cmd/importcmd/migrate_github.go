@@ -41,19 +41,19 @@ type migrateGitHubOptions struct {
 
 // MigrateGitHubResult is the structured JSON output emitted by `gs migrate github`.
 type MigrateGitHubResult struct {
-	Repository         string   `json:"repository"`
-	MirrorURL          string   `json:"mirror_url"`
-	Slice              string   `json:"slice"`
-	MountPath          string   `json:"mount_path"`
-	Branch             string   `json:"branch"`
-	TokenSecret        string   `json:"token_secret"`
-	MirrorChangesets   bool     `json:"mirror_changesets"`
-	ChangesetRefPrefix string   `json:"changeset_ref_prefix"`
-	CheckName          string   `json:"check_name"`
-	DryRun             bool     `json:"dry_run"`
-	Steps              []string `json:"steps"`
-	WorkflowSnippet    string   `json:"workflow_snippet"`
-	WorkflowFileSnippet string  `json:"workflow_file_snippet"`
+	Repository          string   `json:"repository"`
+	MirrorURL           string   `json:"mirror_url"`
+	Slice               string   `json:"slice"`
+	MountPath           string   `json:"mount_path"`
+	Branch              string   `json:"branch"`
+	TokenSecret         string   `json:"token_secret"`
+	MirrorChangesets    bool     `json:"mirror_changesets"`
+	ChangesetRefPrefix  string   `json:"changeset_ref_prefix"`
+	CheckName           string   `json:"check_name"`
+	DryRun              bool     `json:"dry_run"`
+	Steps               []string `json:"steps"`
+	WorkflowSnippet     string   `json:"workflow_snippet"`
+	WorkflowFileSnippet string   `json:"workflow_file_snippet"`
 }
 
 // ParseGitHubRepoSpec parses "<owner>/<repo>" or a github.com HTTPS URL into
@@ -201,16 +201,16 @@ func runMigrateGitHub(app clibase.App, deps Deps, ctx context.Context, opts clib
 	sliceFull := account + "/" + sliceSlug
 	displayMount := clibase.FormatDepotPath(canonicalMount)
 	res := MigrateGitHubResult{
-		Repository:         owner + "/" + repo,
-		MirrorURL:          cloneURL,
-		Slice:              sliceFull,
-		MountPath:          canonicalMount,
-		Branch:             branch,
-		TokenSecret:        strings.TrimSpace(m.tokenSecret),
-		MirrorChangesets:   m.mirrorChangesets,
-		ChangesetRefPrefix: refPrefix,
-		CheckName:          sliceSlug + "/" + checkName,
-		DryRun:             m.dryRun,
+		Repository:          owner + "/" + repo,
+		MirrorURL:           cloneURL,
+		Slice:               sliceFull,
+		MountPath:           canonicalMount,
+		Branch:              branch,
+		TokenSecret:         strings.TrimSpace(m.tokenSecret),
+		MirrorChangesets:    m.mirrorChangesets,
+		ChangesetRefPrefix:  refPrefix,
+		CheckName:           sliceSlug + "/" + checkName,
+		DryRun:              m.dryRun,
 		WorkflowSnippet:     BuildMigrateWorkflowSnippet(branch, refPrefix),
 		WorkflowFileSnippet: BuildMigrateWorkflowFileSnippet(checkName, m.tokenSecret, m.templateRef, m.ghChecks),
 	}

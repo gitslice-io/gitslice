@@ -40,8 +40,8 @@ func TestSubmitChangesetFileSchemaValidation(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil)
 
 	alice := asUser(t, h, "ext_alice_sch", "alice_sch")
@@ -142,8 +142,8 @@ func TestSubmitChangesetRejectsCrossTenantSchemaPathOracle(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil)
 
 	victim := asUser(t, h, "ext_victim_sch", "victim_sch")

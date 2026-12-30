@@ -91,7 +91,7 @@ jobs:
           echo "Selected jobs:"
           echo "$RESULT"
           {
-            echo "### Path Filter (synced from \`.gitslice/checks.yaml\`)"
+            echo "### Path Filter (synced from \`.gitslice/config.yaml\`)"
             echo ""
             echo '```json'
             echo "$RESULT"
@@ -359,7 +359,7 @@ jobs:
           set -o pipefail
           # Run one package at a time (-p 1) so each package's internal t.Parallel()
           # pool stays well under postgres:16's default max_connections=100.
-          ((cd server && GOWORK=off go test -count=1 -json ./postgres) && go test -count=1 -p 1 -json ./tests/cli ./tests/rpc) | python3 -c '
+          ((cd server && GOWORK=off go test -count=1 -timeout 18m -json ./postgres) && go test -count=1 -timeout 18m -p 1 -json ./tests/cli ./tests/rpc) | python3 -c '
           import json, sys
           from collections import defaultdict
 
@@ -491,8 +491,8 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Run MySQL 8.0 storage conformance and extended store tests
-        run: (cd server && GOWORK=off go test -v -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL')
+      - name: Run MySQL 8.0 storage conformance, workflow acceptance, and extended store tests
+        run: (cd server && GOWORK=off go test -v -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL|MySQL$')
 
   tidb:
     name: TiDB storage tests
@@ -525,8 +525,8 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Run TiDB storage conformance and extended store tests
-        run: (cd server && GOWORK=off go test -v -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL')
+      - name: Run TiDB storage conformance, workflow acceptance, and extended store tests
+        run: (cd server && GOWORK=off go test -v -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL|MySQL$')
 
   load:
     name: Load tests

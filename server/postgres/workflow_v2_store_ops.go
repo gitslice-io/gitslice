@@ -896,7 +896,7 @@ func (s *WorkflowV2Store) ListRunnerRunsSince(ctx context.Context, runnerIDs []s
 		where assigned_runner_id in (`+inSQL+`)
 		  and (
 			(phase in ('queued', 'running') and superseded_by_run_id is null)
-			or created_at >= $`+fmt.Sprintf("%d", len(ids)+1)+`
+			or (phase not in ('queued', 'running') and created_at >= $`+fmt.Sprintf("%d", len(ids)+1)+`)
 		  )
 		order by created_at desc, id desc
 		limit $`+fmt.Sprintf("%d", len(ids)+2), args...)

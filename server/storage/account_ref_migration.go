@@ -70,17 +70,17 @@ type AccountGitImportDiagnostic struct {
 // along with recent activity indicators so rollout batches classify accounts
 // accurately instead of relying solely on drafts and mirrors.
 type LegacyAccountSummary struct {
-	AccountID                   string `json:"account_id"`
-	Slug                        string `json:"slug"`
-	DefaultTargetRef            string `json:"default_target_ref"`
-	OpenDraftCount              int    `json:"open_draft_count"`
-	OpenStackCount              int    `json:"open_stack_count"`
-	RunningGitImportCount       int    `json:"running_git_import_count"`
-	MirrorCount                 int    `json:"mirror_count"`
-	RecentCommitCount14d        int    `json:"recent_commit_count_14d"`
-	RecentChangesetCount14d     int    `json:"recent_changeset_count_14d"`
-	RecentWorkflowRunCount14d int `json:"recent_workflow_run_count_14d"`
-	Tier                        string `json:"tier"`
+	AccountID                 string `json:"account_id"`
+	Slug                      string `json:"slug"`
+	DefaultTargetRef          string `json:"default_target_ref"`
+	OpenDraftCount            int    `json:"open_draft_count"`
+	OpenStackCount            int    `json:"open_stack_count"`
+	RunningGitImportCount     int    `json:"running_git_import_count"`
+	MirrorCount               int    `json:"mirror_count"`
+	RecentCommitCount14d      int    `json:"recent_commit_count_14d"`
+	RecentChangesetCount14d   int    `json:"recent_changeset_count_14d"`
+	RecentWorkflowRunCount14d int    `json:"recent_workflow_run_count_14d"`
+	Tier                      string `json:"tier"`
 }
 
 // IntegrityFinding describes a single integrity verification issue.

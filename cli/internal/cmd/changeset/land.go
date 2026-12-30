@@ -40,21 +40,21 @@ type LandOptions struct {
 // LandQueueEntryOutput is the structured JSON output for `gs land`,
 // `gs land --status`, and `gs land --cancel`.
 type LandQueueEntryOutput struct {
-	ID               string                   `json:"id,omitempty"`
-	ChangesetID      string                   `json:"changeset_id"`
-	Changeset        string                   `json:"changeset"`
-	State            string                   `json:"state"`
-	Position         int32                    `json:"position,omitempty"`
-	CommitID         string                   `json:"commit_id,omitempty"`
-	TargetRef        string                   `json:"target_ref,omitempty"`
-	FailureReason    string                   `json:"failure_reason,omitempty"`
-	LastError        string                   `json:"last_error,omitempty"`
-	AutoMerge        bool                     `json:"auto_merge"`
-	WaitForChecks    bool                     `json:"wait_for_checks"`
-	EnqueuedAt       string                   `json:"enqueued_at,omitempty"`
-	UpdatedAt        string                   `json:"updated_at,omitempty"`
-	CompletedAt      string                   `json:"completed_at,omitempty"`
-	WebURL           string                   `json:"web_url,omitempty"`
+	ID               string                `json:"id,omitempty"`
+	ChangesetID      string                `json:"changeset_id"`
+	Changeset        string                `json:"changeset"`
+	State            string                `json:"state"`
+	Position         int32                 `json:"position,omitempty"`
+	CommitID         string                `json:"commit_id,omitempty"`
+	TargetRef        string                `json:"target_ref,omitempty"`
+	FailureReason    string                `json:"failure_reason,omitempty"`
+	LastError        string                `json:"last_error,omitempty"`
+	AutoMerge        bool                  `json:"auto_merge"`
+	WaitForChecks    bool                  `json:"wait_for_checks"`
+	EnqueuedAt       string                `json:"enqueued_at,omitempty"`
+	UpdatedAt        string                `json:"updated_at,omitempty"`
+	CompletedAt      string                `json:"completed_at,omitempty"`
+	WebURL           string                `json:"web_url,omitempty"`
 	PushedBeforeLand bool                  `json:"pushed,omitempty"`
 	RerunRuns        []RerunRunSummary     `json:"rerun_runs,omitempty"`
 	SkippedReruns    []SkippedRerunSummary `json:"skipped_reruns,omitempty"`

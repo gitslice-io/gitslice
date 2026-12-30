@@ -18,8 +18,8 @@ func TestConnectMountsAvatarImageRoute(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil)
 
 	httpHandler := NewPrincipalConnectHandler(mem.Auth.AuthenticateToken, handlers)

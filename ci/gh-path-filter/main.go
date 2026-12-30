@@ -1,9 +1,8 @@
 // Command gh-path-filter evaluates which GitHub Actions CI jobs should run for
-// a set of changed repository files by loading `.gitslice/config.yaml` (with
-// transitional fallback to `.gitslice/automations.yaml`) plus optional split
-// `.gitslice/automations/*.yaml` files through Gitslice's compiled protobuf
-// schema (`proto/config/v1.AutomationsFile`) and resolving matches via
-// `contracts/automationspec.ResolveChangesetBash`.
+// a set of changed repository files by loading `.gitslice/config.yaml` and
+// `.gitslice/workflows/*.yaml` through Gitslice's v2 workflow compiler
+// (`contracts/workflowspec.LoadFolder`) and compiled protobuf converter
+// (`contracts/configvalidate.WorkflowToProto`).
 package main
 
 import (
@@ -20,13 +19,11 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
-	"gitslice.io/gitslice/contracts/automationspec"
 	"gitslice.io/gitslice/contracts/configvalidate"
-	"gitslice.io/gitslice/contracts/gitslicecfg"
-	configv1 "gitslice.io/gitslice/proto/config/v1"
+	"gitslice.io/gitslice/contracts/workflowspec"
 )
 
-const repoFilterAccount = "repo"
+const repoFilterAccount = "gitslice"
 
 type rootCheckGroup struct {
 	checkNames []string
@@ -58,8 +55,8 @@ var forceAllGlobs = []string{
 	".github/workflows/ci.yml",
 	"ci/gh-path-filter/**",
 	".gitslice/config.yaml",
-	".gitslice/automations/*.yaml",
-	".gitslice/automations/*.yml",
+	".gitslice/workflows/*.yaml",
+	".gitslice/workflows/*.yml",
 }
 
 type osTreeReader struct {
@@ -71,11 +68,11 @@ func (r osTreeReader) ReadFile(_ context.Context, _, logicalPath string) ([]byte
 	rel := strings.TrimPrefix(cleaned, "/"+repoFilterAccount)
 	rel = strings.TrimPrefix(rel, "/")
 	if rel == "" {
-		return nil, automationspec.ErrNotFound
+		return nil, workflowspec.ErrNotFound
 	}
 	data, err := os.ReadFile(filepath.Join(r.repoRoot, filepath.FromSlash(rel)))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, automationspec.ErrNotFound
+		return nil, workflowspec.ErrNotFound
 	}
 	return data, err
 }
@@ -90,7 +87,7 @@ func (r osTreeReader) ListDir(_ context.Context, _, dirPath string) ([]string, e
 	}
 	entries, err := os.ReadDir(target)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, automationspec.ErrNotFound
+		return nil, workflowspec.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -106,70 +103,58 @@ func (r osTreeReader) ListDir(_ context.Context, _, dirPath string) ([]string, e
 	return out, nil
 }
 
-func loadAutomationsProto(repoRoot, folder string) (*configv1.AutomationsFile, error) {
-	baseDir := repoRoot
-	if folder != "" {
-		baseDir = filepath.Join(repoRoot, filepath.FromSlash(folder))
+func loadFolderWorkflows(ctx context.Context, repoRoot, folder string) (map[string]workflowspec.CompiledWorkflow, error) {
+	logicalFolder := "/" + repoFilterAccount
+	if cleaned := strings.Trim(path.Clean("/"+strings.TrimSpace(folder)), "/"); cleaned != "" {
+		logicalFolder += "/" + cleaned
 	}
+	compiled, err := workflowspec.LoadFolder(ctx, osTreeReader{repoRoot: repoRoot}, "working-tree", repoFilterAccount, logicalFolder, workflowspec.ErrNotFound)
+	if err != nil {
+		return nil, err
+	}
+	if !compiled.Found {
+		return nil, fmt.Errorf("read %s/.gitslice/config.yaml: %w", logicalFolder, os.ErrNotExist)
+	}
+	if len(compiled.Problems) > 0 {
+		return nil, fmt.Errorf("compile %s: %s", compiled.Problems[0].File, compiled.Problems[0].Message)
+	}
+	out := make(map[string]workflowspec.CompiledWorkflow, len(compiled.Workflows))
+	for name, wf := range compiled.Workflows {
+		wfCopy := wf
+		if configvalidate.WorkflowToProto(&wfCopy) == nil {
+			return nil, fmt.Errorf("convert workflow %q to proto: nil result", name)
+		}
+		out[name] = wfCopy
+	}
+	return out, nil
+}
 
-	var base *automationspec.File
+func workflowPaths(wf workflowspec.CompiledWorkflow) []string {
+	var globs []string
+	unfiltered := false
+	for _, trig := range wf.Triggers {
+		if len(trig.Paths) == 0 {
+			unfiltered = true
+			continue
+		}
+		globs = append(globs, trig.Paths...)
+	}
+	if unfiltered || len(globs) == 0 {
+		return []string{"**"}
+	}
+	return dedupeStrings(globs)
+}
 
-	unifiedRel := filepath.Join(".gitslice", gitslicecfg.UnifiedConfigName)
-	if folder != "" {
-		unifiedRel = filepath.Join(filepath.FromSlash(folder), unifiedRel)
+func workflowHasRequiredCheck(wf workflowspec.CompiledWorkflow) bool {
+	if !wf.Enabled {
+		return false
 	}
-	if raw, err := os.ReadFile(filepath.Join(baseDir, ".gitslice", gitslicecfg.UnifiedConfigName)); err == nil {
-		parsed, present, perr := automationspec.ParseConfig(raw)
-		if perr != nil {
-			return nil, fmt.Errorf("parse %s: %w", unifiedRel, perr)
+	for _, chk := range wf.Checks {
+		if chk.Required {
+			return true
 		}
-		if present {
-			base = parsed
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read %s: %w", unifiedRel, err)
 	}
-
-	splitDir := filepath.Join(baseDir, filepath.FromSlash(gitslicecfg.AutomationsSplitDir))
-	if entries, err := os.ReadDir(splitDir); err == nil {
-		names := make([]string, 0, len(entries))
-		for _, e := range entries {
-			if !e.IsDir() {
-				names = append(names, e.Name())
-			}
-		}
-		sort.Strings(names)
-		var extras []*automationspec.File
-		for _, entryName := range names {
-			splitPath := filepath.Join(splitDir, entryName)
-			if !gitslicecfg.IsAutomationSplitPath(filepath.ToSlash(splitPath)) {
-				continue
-			}
-			raw, rerr := os.ReadFile(splitPath)
-			if rerr != nil {
-				return nil, fmt.Errorf("read %s: %w", splitPath, rerr)
-			}
-			parsed, perr := automationspec.ParseSplit(gitslicecfg.AutomationSplitName(filepath.ToSlash(splitPath)), raw)
-			if perr != nil {
-				return nil, fmt.Errorf("parse %s: %w", splitPath, perr)
-			}
-			extras = append(extras, parsed)
-		}
-		if len(extras) > 0 {
-			var probs []automationspec.AutomationProblem
-			base, probs = automationspec.MergeFiles(base, extras...)
-			if len(probs) > 0 {
-				return nil, fmt.Errorf("merge %s: %s", splitDir, probs[0].Message)
-			}
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read %s: %w", splitDir, err)
-	}
-
-	if base == nil {
-		return nil, fmt.Errorf("read %s: %w", unifiedRel, os.ErrNotExist)
-	}
-	return configvalidate.AutomationsToProto(base), nil
+	return false
 }
 
 func dedupeStrings(items []string) []string {
@@ -186,45 +171,37 @@ func dedupeStrings(items []string) []string {
 }
 
 func loadJobPatterns(repoRoot string) (map[string][]string, error) {
-	rootProto, err := loadAutomationsProto(repoRoot, "")
+	ctx := context.Background()
+	rootWFs, err := loadFolderWorkflows(ctx, repoRoot, "")
 	if err != nil {
 		return nil, err
 	}
-	rootAutos := rootProto.GetAutomations()
 
 	patterns := make(map[string][]string, len(rootCheckGroups)+len(folderCheckJobs)+1)
 	for jobKey, group := range rootCheckGroups {
 		var globs []string
 		for _, checkName := range group.checkNames {
-			auto, ok := rootAutos[checkName]
+			wf, ok := rootWFs[checkName]
 			if !ok {
-				return nil, fmt.Errorf(".gitslice/config.yaml (or .gitslice/automations.yaml) missing automation %q required by job %q", checkName, jobKey)
+				return nil, fmt.Errorf(".gitslice/config.yaml missing check/workflow %q required by job %q", checkName, jobKey)
 			}
-			if len(auto.GetPaths()) == 0 {
-				globs = append(globs, "**")
-			} else {
-				globs = append(globs, auto.GetPaths()...)
-			}
+			globs = append(globs, workflowPaths(wf)...)
 		}
 		globs = append(globs, group.extraGlobs...)
 		patterns[jobKey] = dedupeStrings(globs)
 	}
 
 	for jobKey, folder := range folderCheckJobs {
-		folderProto, err := loadAutomationsProto(repoRoot, folder)
+		folderWFs, err := loadFolderWorkflows(ctx, repoRoot, folder)
 		if err != nil {
 			return nil, err
 		}
 		var globs []string
-		for _, auto := range folderProto.GetAutomations() {
-			if !auto.GetRequired() {
+		for _, wf := range folderWFs {
+			if !workflowHasRequiredCheck(wf) {
 				continue
 			}
-			if len(auto.GetPaths()) == 0 {
-				globs = append(globs, folder+"/**")
-				continue
-			}
-			for _, p := range auto.GetPaths() {
+			for _, p := range workflowPaths(wf) {
 				globs = append(globs, path.Join(folder, strings.TrimPrefix(p, "/")))
 			}
 		}
@@ -255,7 +232,7 @@ func matchAnyGlob(filePath string, globs []string) (bool, error) {
 }
 
 func evaluateJobs(ctx context.Context, repoRoot string, changedFiles []string, forceAll bool) (map[string]bool, error) {
-	// Validate every automations.yaml via compiled proto up front so broken configs fail fast.
+	// Validate every workflow/check config via compiled proto up front so broken configs fail fast.
 	jobPatterns, err := loadJobPatterns(repoRoot)
 	if err != nil {
 		return nil, err
@@ -267,7 +244,6 @@ func evaluateJobs(ctx context.Context, repoRoot string, changedFiles []string, f
 	}
 
 	var normalized []string
-	var canonicalPaths []string
 	for _, f := range changedFiles {
 		trimmed := strings.TrimSpace(f)
 		if trimmed == "" {
@@ -275,7 +251,6 @@ func evaluateJobs(ctx context.Context, repoRoot string, changedFiles []string, f
 		}
 		rel := strings.TrimPrefix(path.Clean("/"+trimmed), "/")
 		normalized = append(normalized, rel)
-		canonicalPaths = append(canonicalPaths, "/"+repoFilterAccount+"/"+rel)
 	}
 
 	if !forceAll {
@@ -300,18 +275,25 @@ func evaluateJobs(ctx context.Context, repoRoot string, changedFiles []string, f
 		return results, nil
 	}
 
-	// Resolve applicable Gitslice CI automations directly via
-	// internal/automationspec.ResolveChangesetBash (the exact same resolver and
-	// doublestar matcher used by Gitslice).
-	matches, err := automationspec.ResolveChangesetBash(ctx, osTreeReader{repoRoot: repoRoot}, "working-tree", repoFilterAccount, automationspec.DefaultRef, canonicalPaths)
+	rootWFs, err := loadFolderWorkflows(ctx, repoRoot, "")
 	if err != nil {
-		return nil, fmt.Errorf("resolve Gitslice CI automations: %w", err)
+		return nil, err
 	}
-
-	matchedChecks := make(map[string]bool, len(matches))
-	for _, m := range matches {
-		if m.Automation.Required {
-			matchedChecks[m.ID] = true
+	matchedChecks := make(map[string]bool, len(rootWFs))
+	for name, wf := range rootWFs {
+		if !workflowHasRequiredCheck(wf) {
+			continue
+		}
+		globs := workflowPaths(wf)
+		for _, f := range normalized {
+			ok, err := matchAnyGlob(f, globs)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				matchedChecks[name] = true
+				break
+			}
 		}
 	}
 
@@ -336,10 +318,14 @@ func evaluateJobs(ctx context.Context, repoRoot string, changedFiles []string, f
 		}
 	}
 
-	for jobKey, folder := range folderCheckJobs {
-		prefix := folder + "/"
-		for checkID := range matchedChecks {
-			if strings.HasPrefix(checkID, prefix) {
+	for jobKey := range folderCheckJobs {
+		globs := jobPatterns[jobKey]
+		for _, f := range normalized {
+			ok, err := matchAnyGlob(f, globs)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
 				results[jobKey] = true
 				break
 			}
@@ -392,7 +378,7 @@ func writeGitHubOutput(path string, results map[string]bool) error {
 }
 
 func main() {
-	repoRootFlag := flag.String("repo-root", ".", "Repository root containing .gitslice/config.yaml (or legacy .gitslice/automations.yaml)")
+	repoRootFlag := flag.String("repo-root", ".", "Repository root containing .gitslice/config.yaml")
 	allFlag := flag.Bool("all", false, "Enable every job unconditionally")
 	dumpRulesFlag := flag.Bool("dump-rules", false, "Print proto-derived job->glob rules as JSON and exit")
 	jsonFlag := flag.Bool("json", false, "Print evaluated job booleans as JSON")

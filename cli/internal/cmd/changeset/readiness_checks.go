@@ -205,7 +205,7 @@ func applyNotStartedReason(item *ReadinessCheckItem, handle string, needsCIAppro
 	case externalSecretless:
 		item.Reason = "external patchset waiting for folder secrets allowance"
 		item.Remediation = fmt.Sprintf("gs cs allow-secrets %s", handle)
-	case !secretsApproved && (hasUnsatisfiedConfigApproval || sensitivePath != ""):
+	case !secretsApproved && hasUnsatisfiedConfigApproval:
 		p := clibase.FirstNonEmpty(sensitivePath, ".gitslice/")
 		item.Reason = fmt.Sprintf("patchset modifies %s; secret-gated checks wait for admin secret allowance", p)
 		item.Remediation = fmt.Sprintf("gs cs allow-secrets %s", handle)

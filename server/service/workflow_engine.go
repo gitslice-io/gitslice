@@ -778,13 +778,13 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 		errMsg = strings.Join(configErrors, "; ")
 	}
 
-	reqSetID, _ := objectid.RandomID("rset")
-	reqs := make([]storage.CheckRequirementRecord, 0, len(producersByCheck))
 	checkKeys := make([]string, 0, len(producersByCheck))
 	for ck := range producersByCheck {
 		checkKeys = append(checkKeys, ck)
 	}
 	sort.Strings(checkKeys)
+
+	reqs := make([]storage.CheckRequirementRecord, 0, len(producersByCheck))
 	for _, ck := range checkKeys {
 		prod := producersByCheck[ck]
 		appl := "applicable"
@@ -794,7 +794,6 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 			applReason = "changed paths do not match workflow trigger paths"
 		}
 		reqs = append(reqs, storage.CheckRequirementRecord{
-			RequirementSetID:       reqSetID,
 			CheckKey:               prod.check.Key,
 			ProducerWorkflowID:     prod.wf.ID,
 			ProducerRevisionDigest: prod.revDigest,
@@ -806,17 +805,37 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 			ApplicabilityReason:    applReason,
 		})
 	}
-	reqSet := storage.CheckRequirementSetRecord{
-		ID:                   reqSetID,
-		SubjectID:            subj.ID,
-		PolicyCommitID:       headCommitID,
-		PolicyDigest:         policyDigest,
-		EvaluationGeneration: subj.ActiveGeneration + 1,
-		EvaluationStatus:     evalStatus,
-		ErrorMessage:         errMsg,
+
+	var reqSetID string
+	reusedReqSet := false
+	if subj.ActiveRequirementSetID != "" {
+		if existingSet, existingReqs, rerr := e.stores.Workflows.GetRequirementSet(ctx, subj.ActiveRequirementSetID); rerr == nil &&
+			existingSet.PolicyCommitID == headCommitID &&
+			existingSet.PolicyDigest == policyDigest &&
+			existingSet.EvaluationStatus == evalStatus &&
+			existingSet.ErrorMessage == errMsg &&
+			requirementSetsEqual(existingReqs, reqs) {
+			reqSetID = existingSet.ID
+			reusedReqSet = true
+		}
 	}
-	if err := e.stores.Workflows.CreateRequirementSet(ctx, reqSet, reqs); err != nil {
-		return err
+	if !reusedReqSet {
+		reqSetID, _ = objectid.RandomID("rset")
+		for i := range reqs {
+			reqs[i].RequirementSetID = reqSetID
+		}
+		reqSet := storage.CheckRequirementSetRecord{
+			ID:                   reqSetID,
+			SubjectID:            subj.ID,
+			PolicyCommitID:       headCommitID,
+			PolicyDigest:         policyDigest,
+			EvaluationGeneration: subj.ActiveGeneration + 1,
+			EvaluationStatus:     evalStatus,
+			ErrorMessage:         errMsg,
+		}
+		if err := e.stores.Workflows.CreateRequirementSet(ctx, reqSet, reqs); err != nil {
+			return err
+		}
 	}
 	if evalStatus != "ok" {
 		return nil
@@ -877,6 +896,18 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 			}
 			if ev.EvidenceKind == "user_attestation" && prod.check.LocalCI == workflowspec.LocalCIOff {
 				continue
+			}
+			if ev.RequirementSetID == reqSetID {
+				satisfied = true
+				break
+			}
+			// Only carry over prior run evidence across requirement set generations
+			// when it was produced by the exact same workflow revision digest.
+			if ev.InvocationID != "" {
+				priorInv, ierr := e.stores.Workflows.GetInvocation(ctx, ev.InvocationID)
+				if ierr != nil || (prod.revDigest != "" && priorInv.RevisionDigest != "" && priorInv.RevisionDigest != prod.revDigest) {
+					continue
+				}
 			}
 			boundEv := ev
 			boundEv.ID, _ = objectid.RandomID("cev")
@@ -982,9 +1013,13 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 		Limit:       200,
 	}); lerr == nil {
 		for _, r := range existingRuns {
-			if r.IsRoot && r.SupersededByRunID == "" {
-				existingByWF[r.WorkflowID] = true
+			if !r.IsRoot || r.SupersededByRunID != "" {
+				continue
 			}
+			if inv, ierr := e.stores.Workflows.GetInvocation(ctx, r.InvocationID); ierr == nil && inv.RequirementSetID != "" && inv.RequirementSetID != reqSetID {
+				continue
+			}
+			existingByWF[r.WorkflowID] = true
 		}
 	}
 	wfIDs := make([]string, 0, len(wfsToLaunch))
@@ -1199,9 +1234,10 @@ func (e *WorkflowEngine) LaunchWorkflowForEvent(
 	invID, _ := objectid.RandomID("winv")
 	invKey := fmt.Sprintf("%s:%s:%s:%s", account, wf.ID, wfEvent.ID, subjectID)
 	if subjectID != "" && requirementSetID != "" && !isPreview {
-		// Deduplicate multiple events (e.g. changeset.created + changeset.updated)
-		// targeting the same workflow and validation subject onto one invocation.
-		invKey = fmt.Sprintf("%s:%s:subj:%s", account, wf.ID, subjectID)
+		// Deduplicate multiple events targeting the same workflow, validation subject,
+		// and requirement set generation onto one invocation; never bind a newer
+		// requirement set to an older generation's invocation.
+		invKey = fmt.Sprintf("%s:%s:subj:%s:rset:%s", account, wf.ID, subjectID, requirementSetID)
 	}
 	maxAttempts := wf.Retry.MaxAttempts
 	if maxAttempts < 1 {
@@ -1762,6 +1798,7 @@ func (e *WorkflowEngine) recordWorkflowCheckEvidence(ctx context.Context, run st
 		if !run.IsRoot && (chk.ProducerMode != workflowspec.ProducerStep || chk.ProducerStepID != run.StepKey) {
 			continue
 		}
+		targetReqSetID := e.resolveCheckTargetRequirementSetID(ctx, run, inv, chk.Key)
 		fp := ""
 		if patchset != nil && reportedStatus == "passed" {
 			if computed, ok := workflowspec.ComputeEvidenceFingerprint(buildEvidenceFingerprintInput(wf, chk, patchset)); ok {
@@ -1772,7 +1809,7 @@ func (e *WorkflowEngine) recordWorkflowCheckEvidence(ctx context.Context, run st
 		_, err := e.stores.Workflows.RecordCheckEvidenceAndVerdict(ctx, storage.CheckEvidenceRecord{
 			ID:                  evID,
 			SubjectID:           run.SubjectID,
-			RequirementSetID:    inv.RequirementSetID,
+			RequirementSetID:    targetReqSetID,
 			CheckKey:            chk.Key,
 			EvidenceKind:        evKind,
 			ReportedStatus:      reportedStatus,
@@ -1789,6 +1826,62 @@ func (e *WorkflowEngine) recordWorkflowCheckEvidence(ctx context.Context, run st
 			e.opts.Watch.NotifyChangeset(ctx, run.ChangesetID, "check.updated")
 		}
 	}
+}
+
+// resolveCheckTargetRequirementSetID returns inv.RequirementSetID, or advances to
+// subj.ActiveRequirementSetID when the subject re-evaluated while the run was in
+// flight and the active requirement set still expects the exact same producer
+// workflow and revision digest for checkKey.
+func (e *WorkflowEngine) resolveCheckTargetRequirementSetID(ctx context.Context, run storage.WorkflowRunRecord, inv storage.WorkflowInvocationRecord, checkKey string) string {
+	target := inv.RequirementSetID
+	if e == nil || e.stores.Workflows == nil || run.SubjectID == "" {
+		return target
+	}
+	subj, err := e.stores.Workflows.GetValidationSubject(ctx, run.SubjectID)
+	if err != nil || subj.ActiveRequirementSetID == "" || subj.ActiveRequirementSetID == target {
+		return target
+	}
+	_, activeReqs, err := e.stores.Workflows.GetRequirementSet(ctx, subj.ActiveRequirementSetID)
+	if err != nil {
+		return target
+	}
+	for _, req := range activeReqs {
+		if req.CheckKey != checkKey || req.ProducerWorkflowID != run.WorkflowID {
+			continue
+		}
+		if req.ProducerRevisionDigest != "" && inv.RevisionDigest != "" && req.ProducerRevisionDigest != inv.RevisionDigest {
+			return target
+		}
+		return subj.ActiveRequirementSetID
+	}
+	return target
+}
+
+func requirementSetsEqual(existingReqs, candidateReqs []storage.CheckRequirementRecord) bool {
+	if len(existingReqs) != len(candidateReqs) {
+		return false
+	}
+	byKey := make(map[string]storage.CheckRequirementRecord, len(candidateReqs))
+	for _, r := range candidateReqs {
+		byKey[r.CheckKey] = r
+	}
+	for _, existing := range existingReqs {
+		want, ok := byKey[existing.CheckKey]
+		if !ok {
+			return false
+		}
+		if existing.ProducerWorkflowID != want.ProducerWorkflowID ||
+			existing.ProducerRevisionDigest != want.ProducerRevisionDigest ||
+			existing.ProducerMode != want.ProducerMode ||
+			existing.ProducerStepID != want.ProducerStepID ||
+			existing.Required != want.Required ||
+			existing.LocalCI != want.LocalCI ||
+			existing.Applicability != want.Applicability ||
+			existing.ApplicabilityReason != want.ApplicabilityReason {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *WorkflowEngine) advancePipelineOnChildComplete(ctx context.Context, child storage.WorkflowRunRecord, inv storage.WorkflowInvocationRecord, wf workflowspec.CompiledWorkflow) {

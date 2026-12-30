@@ -40,7 +40,7 @@ GITSLICE_TEST_DATABASE_URL="postgres://postgres@localhost:5432/postgres?sslmode=
   GOWORK=off go test -count=1 ./postgres
 
 GITSLICE_TEST_MYSQL_URL="mysql://root:gitslice@127.0.0.1:3306/gitslice_test" \
-  GOWORK=off go test -count=1 ./postgres -run "TestNormalizeMySQLDSN|TestMySQL"
+  GOWORK=off go test -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL|MySQL$'
 ```
 
 ## Package Map (`server/`)

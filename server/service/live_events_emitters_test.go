@@ -38,8 +38,8 @@ func newLiveEmitterTestEnv(t *testing.T, opts Options) (*memory.Stores, *Handler
 		Changesets:    mem.Changesets,
 		Repository:    mem.Repository,
 		Slices:        mem.Slices,
-		Runners:        mem.Runners,
-		Workflows:        mem.Workflows,
+		Runners:       mem.Runners,
+		Workflows:     mem.Workflows,
 		Issues:        mem.Issues,
 		Releases:      mem.Releases,
 		Notifications: mem.Notifications,
@@ -524,8 +524,8 @@ func TestLiveEventsEmitters_GitMirrors(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil, Options{
 		GitMirrors: mirrors,
 	})

@@ -28,8 +28,8 @@ func TestHostedMCPEndpointEndToEnd(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil)
 	handlers.Auth.AgentSignupEnabled = true
 
@@ -162,8 +162,8 @@ func TestHostedMCPCodebaseMapSearchAndSymbolsCommitExact(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil, service.Options{
 		Derived: derivedMgr,
 	})
@@ -380,8 +380,8 @@ func TestHostedMCPDerivedSymbolsAndReferencesEndToEnd(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: overlay,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil, service.Options{
 		Derived: derivedMgr,
 	})

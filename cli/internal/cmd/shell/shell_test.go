@@ -88,7 +88,7 @@ func (s *stubSession) Blob() corev1.BlobServiceClient                     { retu
 func (s *stubSession) Runner() corev1.RunnerServiceClient                 { return nil }
 func (s *stubSession) Check() corev1.CheckServiceClient                   { return nil }
 func (s *stubSession) Secret() corev1.SecretServiceClient                 { return nil }
-func (s *stubSession) Workflow() corev1.WorkflowServiceClient           { return nil }
+func (s *stubSession) Workflow() corev1.WorkflowServiceClient             { return nil }
 func (s *stubSession) Notification() corev1.NotificationServiceClient     { return nil }
 func (s *stubSession) Issue() corev1.IssueServiceClient                   { return nil }
 

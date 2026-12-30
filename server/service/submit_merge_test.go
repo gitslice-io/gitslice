@@ -561,8 +561,8 @@ func TestLockMergeTargetDistributedSerializationAcrossReplicas(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}
 	podA := New(stores, mem.Objects, nil, Options{
 		LeaseCoordinator: mem.Coordinator,

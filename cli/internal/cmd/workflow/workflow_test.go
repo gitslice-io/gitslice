@@ -42,12 +42,12 @@ func (a *wfTestApp) Stderr() io.Writer {
 	}
 	return io.Discard
 }
-func (a *wfTestApp) Cwd() string                         { return a.cwd }
-func (a *wfTestApp) HomeDir() string                     { return a.cwd }
-func (a *wfTestApp) UserConfigPath() string              { return filepath.Join(a.cwd, "config.json") }
-func (a *wfTestApp) Version() string                     { return "dev" }
-func (a *wfTestApp) Getenv(string) string                { return "" }
-func (a *wfTestApp) ColorEnabled(clibase.Options) bool   { return false }
+func (a *wfTestApp) Cwd() string                       { return a.cwd }
+func (a *wfTestApp) HomeDir() string                   { return a.cwd }
+func (a *wfTestApp) UserConfigPath() string            { return filepath.Join(a.cwd, "config.json") }
+func (a *wfTestApp) Version() string                   { return "dev" }
+func (a *wfTestApp) Getenv(string) string              { return "" }
+func (a *wfTestApp) ColorEnabled(clibase.Options) bool { return false }
 func (a *wfTestApp) ReadUserConfig() (workspace.UserConfig, error) {
 	return workspace.UserConfig{ServerAddr: "127.0.0.1:1", Token: "tok_test"}, nil
 }

@@ -616,12 +616,16 @@ func (s *WorkflowRunService) ReportCheck(ctx context.Context, req *corev1.Report
 			annsJSON = string(raw)
 		}
 	}
+	targetReqSetID := call.inv.RequirementSetID
+	if s.Engine != nil {
+		targetReqSetID = s.Engine.resolveCheckTargetRequirementSetID(ctx, call.run, call.inv, checkKey)
+	}
 	evID, _ := objectid.RandomID("cev")
 	epoch := call.claims.ExecutionEpoch
 	ev := storage.CheckEvidenceRecord{
 		ID:               evID,
 		SubjectID:        call.run.SubjectID,
-		RequirementSetID: call.inv.RequirementSetID,
+		RequirementSetID: targetReqSetID,
 		CheckKey:         checkKey,
 		EvidenceKind:     evKind,
 		ReportedStatus:   reportedStatus,
@@ -640,7 +644,7 @@ func (s *WorkflowRunService) ReportCheck(ctx context.Context, req *corev1.Report
 		s.watch.NotifyChangeset(ctx, call.run.ChangesetID, "check.updated")
 	}
 	subj, _ := s.Workflows.GetValidationSubject(ctx, call.run.SubjectID)
-	_, reqs, _ := s.Workflows.GetRequirementSet(ctx, call.inv.RequirementSetID)
+	_, reqs, _ := s.Workflows.GetRequirementSet(ctx, targetReqSetID)
 	var matchedReq storage.CheckRequirementRecord
 	for _, r := range reqs {
 		if r.CheckKey == checkKey {

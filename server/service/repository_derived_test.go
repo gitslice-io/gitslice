@@ -170,8 +170,8 @@ func TestRepositoryServiceDirectoryStatsAndSkeletonDiff(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: repoStore,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil, Options{Derived: derivedMgr})
 
 	aliceCtx := authctx.WithSubjectID(ctx, "user_alice")

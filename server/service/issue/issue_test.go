@@ -31,10 +31,10 @@ func TestIssueServiceConcurrentCreateIssue(t *testing.T) {
 	mem.PutSlice(sliceRef, []string{"/acme/app"}, "public")
 
 	svc := &Service{
-		Auth:   mem.Auth,
-		Slices: mem.Slices,
+		Auth:    mem.Auth,
+		Slices:  mem.Slices,
 		Runners: mem.Runners,
-		Issues: mem.Issues,
+		Issues:  mem.Issues,
 	}
 	ctx := authctx.WithSubjectID(context.Background(), "user_alice")
 

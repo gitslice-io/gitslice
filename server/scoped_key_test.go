@@ -121,8 +121,8 @@ func TestGRPCAndConnectEnforcePrincipalKeyGrants(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, nil)
 
 	grpcSrv := NewPrincipalGRPCServer(mem.Auth.AuthenticateToken, handlers, Config{RateLimit: RateLimitConfig{Disabled: true}})

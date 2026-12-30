@@ -203,14 +203,14 @@ func TestRunnerCLIUpdatePushOverConnectAndStandby(t *testing.T) {
 func TestRunnerCLIUpdateBroadcastsAcrossClusterReplicas(t *testing.T) {
 	mem := memory.New()
 	stores := Stores{
-		Auth:        mem.Auth,
-		Blobs:       mem.Blobs,
-		Changesets:  mem.Changesets,
-		Repository:  mem.Repository,
-		Slices:      mem.Slices,
-		Runners:      mem.Runners,
-		Workflows:      mem.Workflows,
-		Releases:    mem.Releases,
+		Auth:       mem.Auth,
+		Blobs:      mem.Blobs,
+		Changesets: mem.Changesets,
+		Repository: mem.Repository,
+		Slices:     mem.Slices,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
+		Releases:   mem.Releases,
 	}
 
 	net := clusterbus.NewMemoryNetwork()

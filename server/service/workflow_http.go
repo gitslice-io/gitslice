@@ -34,24 +34,24 @@ import (
 )
 
 const (
-	maxWorkflowArchiveFiles       = 20_000
-	maxWorkflowArchiveBytes       = 256 << 20
-	maxWorkflowManifestFiles      = 250_000
-	maxWorkflowBlobBatchHashes    = 512
-	maxWorkflowBlobBatchBytes     = 64 << 20
-	maxWorkflowSingleBlobBytes    = 256 << 20
-	maxWorkflowBlobReqBodyBytes   = 1 << 20
-	maxCachedArchiveManifests     = 64
-	cachedArchiveManifestTTL      = 30 * time.Minute
-	archivePrefetch               = 32
-	maxWorkflowArtifactBytes      = 256 << 20
-	maxArtifactsPerRun            = 20
-	workflowArtifactTTL           = 30 * 24 * time.Hour
-	maxWorkflowCacheBytes         = 256 << 20
-	workflowCacheTTL              = 14 * 24 * time.Hour
-	maxWorkflowCacheFolderLen     = 191
-	maxInboundWebhookBytes        = 2 << 20
-	maxSchedulerTickBodyBytes     = 1 << 20
+	maxWorkflowArchiveFiles     = 20_000
+	maxWorkflowArchiveBytes     = 256 << 20
+	maxWorkflowManifestFiles    = 250_000
+	maxWorkflowBlobBatchHashes  = 512
+	maxWorkflowBlobBatchBytes   = 64 << 20
+	maxWorkflowSingleBlobBytes  = 256 << 20
+	maxWorkflowBlobReqBodyBytes = 1 << 20
+	maxCachedArchiveManifests   = 64
+	cachedArchiveManifestTTL    = 30 * time.Minute
+	archivePrefetch             = 32
+	maxWorkflowArtifactBytes    = 256 << 20
+	maxArtifactsPerRun          = 20
+	workflowArtifactTTL         = 30 * 24 * time.Hour
+	maxWorkflowCacheBytes       = 256 << 20
+	workflowCacheTTL            = 14 * 24 * time.Hour
+	maxWorkflowCacheFolderLen   = 191
+	maxInboundWebhookBytes      = 2 << 20
+	maxSchedulerTickBodyBytes   = 1 << 20
 )
 
 var (

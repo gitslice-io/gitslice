@@ -55,13 +55,13 @@ func TestServerQoSWiringConnectAndGRPC(t *testing.T) {
 
 	// Verify NewPrincipalGRPCServer wires QoS cleanly without panicking.
 	grpcSrv, healthSrv := newPrincipalGRPCServerWithHealth(resolve, &service.Handlers{
-		Auth:          &service.AuthService{},
-		Repository:    &service.RepositoryService{},
-		Blob:          &service.BlobService{},
-		Slice:         &service.SliceService{},
-		Workspace:     &service.WorkspaceService{},
-		Changeset:     &service.ChangesetService{},
-		Stack:         &service.ChangesetStackService{},
+		Auth:        &service.AuthService{},
+		Repository:  &service.RepositoryService{},
+		Blob:        &service.BlobService{},
+		Slice:       &service.SliceService{},
+		Workspace:   &service.WorkspaceService{},
+		Changeset:   &service.ChangesetService{},
+		Stack:       &service.ChangesetStackService{},
 		Runner:      &service.RunnerService{},
 		Check:       &service.CheckService{},
 		Secret:      &service.SecretService{},

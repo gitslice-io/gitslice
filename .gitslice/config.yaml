@@ -154,17 +154,35 @@ checks:
     run: "go build ./cmd/... && (cd server && GOWORK=off go build ./cmd/...) && (cd cli && GOWORK=off go build ./cmd/gs) && for os in darwin windows; do CGO_ENABLED=0 GOOS=$os GOARCH=arm64 go build -o /dev/null ./cmd/gs || exit 1; done"
 
   proto:
-    description: "buf lint, buf format, and Go protobuf stub freshness"
-    paths: ["proto/**", "buf.yaml", "buf.gen.yaml", "buf.gen.web.yaml", "buf.gen.workers.yaml", "ci/proto/**"]
+    description: "buf lint, buf format, and Go protobuf / Connect adapter freshness"
+    paths:
+      - "proto/**"
+      - "buf.yaml"
+      - "buf.gen.yaml"
+      - "buf.gen.web.yaml"
+      - "buf.gen.workers.yaml"
+      - "buf.gen.workflow-dispatch.yaml"
+      - "ci/proto/**"
+      - "server/internal/connectgen/**"
+      - "server/connect_adapters_gen.go"
     run: |
       set -eu
       buf lint
       buf format --diff --exit-code
+      if [ -d .git ] && command -v git >/dev/null 2>&1; then
+        base_ref="$(git merge-base origin/main HEAD 2>/dev/null || git rev-parse HEAD~1 2>/dev/null || true)"
+        if [ -n "$base_ref" ]; then
+          buf breaking --against ".git#ref=${base_ref}" --against-config buf.yaml
+        fi
+      fi
       tmp="$(mktemp -d)"
       trap 'rm -rf "$tmp"' EXIT
       cp -R proto "$tmp/proto"
+      cp server/connect_adapters_gen.go "$tmp/connect_adapters_gen.go"
       buf generate
+      (cd server && GOWORK=off go generate .)
       diff -ru "$tmp/proto" proto
+      diff -u "$tmp/connect_adapters_gen.go" server/connect_adapters_gen.go
 
   e2e-postgres:
     description: "PostgreSQL storage end-to-end tests"
@@ -185,13 +203,13 @@ checks:
     run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./tests/rpc'
 
   e2e-mysql:
-    description: "MySQL 8.0 storage migration, conformance, and extended store tests"
-    paths: ["server/postgres/**", "server/internal/sqldb/**", "server/storage/**", "server/go.mod", "server/go.sum", "go.mod", "go.sum"]
+    description: "MySQL 8.0 storage migration, conformance, workflow acceptance, and extended store tests"
+    paths: ["server/postgres/**", "server/internal/sqldb/**", "server/internal/workflows/**", "server/storage/**", "server/service/**", "server/go.mod", "server/go.sum", "go.mod", "go.sum"]
     services: [mysql]
-    run: '(cd server && GITSLICE_TEST_MYSQL_URL="mysql://root:gitslice@mysql:3306/gitslice_test" GOWORK=off go test -count=1 ./postgres -run "TestNormalizeMySQLDSN|TestMySQL")'
+    run: "(cd server && GITSLICE_TEST_MYSQL_URL=mysql://root:gitslice@mysql:3306/gitslice_test GOWORK=off go test -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL|MySQL$')"
 
   e2e-tidb:
-    description: "TiDB storage migration, conformance, and extended store tests"
-    paths: ["server/postgres/**", "server/internal/sqldb/**", "server/storage/**", "server/go.mod", "server/go.sum", "go.mod", "go.sum"]
+    description: "TiDB storage migration, conformance, workflow acceptance, and extended store tests"
+    paths: ["server/postgres/**", "server/internal/sqldb/**", "server/internal/workflows/**", "server/storage/**", "server/service/**", "server/go.mod", "server/go.sum", "go.mod", "go.sum"]
     services: [tidb]
-    run: '(cd server && GITSLICE_TEST_MYSQL_URL="tidb://root@tidb:4000/test" GOWORK=off go test -count=1 ./postgres -run "TestNormalizeMySQLDSN|TestMySQL")'
+    run: "(cd server && GITSLICE_TEST_MYSQL_URL=tidb://root@tidb:4000/test GOWORK=off go test -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL|MySQL$')"

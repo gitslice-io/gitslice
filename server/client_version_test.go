@@ -77,8 +77,8 @@ func TestClientVersionPolicyAndPostHogTracking(t *testing.T) {
 		Changesets: mem.Changesets,
 		Repository: mem.Repository,
 		Slices:     mem.Slices,
-		Runners:     mem.Runners,
-		Workflows:     mem.Workflows,
+		Runners:    mem.Runners,
+		Workflows:  mem.Workflows,
 	}, mem.Objects, tracker)
 	resolve := func(_ context.Context, token string) (*authctx.Principal, error) {
 		if token == "tok_alice" {
