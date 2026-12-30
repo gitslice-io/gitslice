@@ -533,7 +533,19 @@ func (s *RunnerService) claimAndPushRun(ctx context.Context, runner *corev1.Runn
 	if s.workflowRunSvc != nil {
 		runToken, _, _ = s.workflowRunSvc.mintRunTokenFor(claimed, inv, wf)
 	}
-	assignment := s.buildRunnerAssignment(ctx, claimed, inv, wf, lease, runToken)
+	assignment, aerr := s.buildRunnerAssignment(ctx, runner, claimed, inv, wf, lease, runToken)
+	if aerr != nil {
+		slog.WarnContext(ctx, "build runner assignment failed", "run_id", claimed.ID, "workflow_id", claimed.WorkflowID, "runner_id", runner.GetId(), "error", aerr)
+		conn.UntrackRun(claimed.ID)
+		_ = s.Workflows.SetRunFailureDetails(ctx, claimed.ID, claimed.ExecutionEpoch, aerr.Error(), 0, "")
+		_, _ = s.Workflows.FinishRunAndPromoteStaged(ctx, claimed.ID, claimed.ExecutionEpoch, "infra_error", "assignment_error", nil)
+		if s.engine != nil {
+			if done, gerr := s.Workflows.GetRun(ctx, claimed.ID); gerr == nil {
+				s.engine.OnRunFinalized(ctx, done)
+			}
+		}
+		return false
+	}
 	if !conn.TrySend(&corev1.ServerMessage{
 		Payload: &corev1.ServerMessage_AssignRuns{
 			AssignRuns: &corev1.AssignRuns{
@@ -557,12 +569,13 @@ func (s *RunnerService) claimAndPushRun(ctx context.Context, runner *corev1.Runn
 
 func (s *RunnerService) buildRunnerAssignment(
 	ctx context.Context,
+	runner *corev1.Runner,
 	run storage.WorkflowRunRecord,
 	inv storage.WorkflowInvocationRecord,
 	wf workflowspec.CompiledWorkflow,
 	lease storage.WorkflowLeaseRecord,
 	runToken string,
-) *corev1.WorkflowRunAssignment {
+) (*corev1.WorkflowRunAssignment, error) {
 	a := &corev1.WorkflowRunAssignment{
 		RunId:          run.ID,
 		ExecutionEpoch: int32(run.ExecutionEpoch),
@@ -687,6 +700,12 @@ func (s *RunnerService) buildRunnerAssignment(
 		}
 	}
 
+	if wf.Agent != nil {
+		for k, v := range wf.Agent.Env {
+			env[k] = v
+		}
+	}
+
 	// Inject authorized secrets into env (marking secret_env for redaction).
 	if canInjectRunSecrets(ctx, s.Workflows, inv, run) && len(wf.Secrets) > 0 && s.Slices != nil {
 		if vals, serr := s.Slices.SecretValuesAt(ctx, run.Folder); serr == nil {
@@ -772,34 +791,130 @@ func (s *RunnerService) buildRunnerAssignment(
 			MaxTurns:      int32(wf.Agent.MaxTurns),
 			Prompt:        promptText,
 		}
-		if s.Auth != nil && run.TriggeredBy != "" {
+		if s.Auth != nil {
+			var runnerID, mintActorID string
+			if runner != nil && strings.TrimSpace(runner.GetId()) != "" {
+				runnerID = strings.TrimSpace(runner.GetId())
+				if s.Runners != nil {
+					if owner, oerr := s.Runners.RunnerSubject(ctx, runnerID); oerr == nil && strings.TrimSpace(owner) != "" {
+						mintActorID = strings.TrimSpace(owner)
+					}
+				}
+			}
+			isRealSubject := func(id string) bool {
+				id = strings.TrimSpace(id)
+				return id != "" && !strings.HasPrefix(id, "system:") && !strings.HasPrefix(id, workflowActorPrefix)
+			}
+			if mintActorID == "" && isRealSubject(run.TriggeredBy) {
+				mintActorID = strings.TrimSpace(run.TriggeredBy)
+			}
+			if mintActorID == "" {
+				return nil, fmt.Errorf("mint ephemeral agent API key: cannot resolve actor subject for runner %q (triggered_by=%q)", runnerID, run.TriggeredBy)
+			}
+			var delegatorSubjectID string
+			if isRealSubject(run.TriggeredBy) {
+				delegatorSubjectID = strings.TrimSpace(run.TriggeredBy)
+			}
 			var sliceIDs []string
 			if run.TargetSliceID != "" {
 				sliceIDs = []string{run.TargetSliceID}
+			} else if agentAssign.Slice != "" && s.Slices != nil {
+				if acct, slug, ok := strings.Cut(strings.TrimSpace(agentAssign.Slice), "/"); ok {
+					if sl, serr := s.Slices.Resolve(ctx, &corev1.SliceRef{Account: acct, Slice: slug}); serr == nil && sl != nil && sl.GetId() != "" {
+						sliceIDs = []string{sl.GetId()}
+					}
+				}
 			}
-			key, secret, agentSubjID, agentAcct, kerr := s.Auth.CreateAPIKey(ctx, storage.CreateAPIKeyInput{
-				ActorID:        run.TriggeredBy,
-				Name:           "wf-" + run.ID,
-				Purpose:        workflowActorPrefix + run.ID,
-				HasSliceScope:  len(sliceIDs) > 0,
-				SliceIDs:       sliceIDs,
-				WritePathGlobs: wf.Agent.WritePaths,
-				MaxChangesets:  int32(wf.Agent.MaxChangesets),
+			writePathGlobs, wperr := normalizeAgentWritePathGlobs(run, wf.Agent.WritePaths)
+			if wperr != nil {
+				return nil, fmt.Errorf("mint ephemeral agent API key: %w", wperr)
+			}
+			role := strings.ToLower(strings.TrimSpace(wf.Agent.Role))
+			if role == "" || role == "admin" {
+				role = "writer"
+			}
+			timeout := time.Duration(wf.TimeoutMS) * time.Millisecond
+			if timeout <= 0 {
+				timeout = 20 * time.Minute
+			}
+			// Mint with a clean server context so an incoming runner API key principal
+			// on Connect never conflicts with or attenuates the target actor key.
+			mintCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			key, secret, agentSubjID, agentAcct, kerr := s.Auth.CreateAPIKey(mintCtx, storage.CreateAPIKeyInput{
+				ActorID:            mintActorID,
+				Name:               "wf-" + run.ID,
+				MaxRole:            role,
+				Purpose:            workflowActorPrefix + run.ID,
+				DelegatorSubjectID: delegatorSubjectID,
+				DaemonID:           runnerID,
+				ExpiresAt:          time.Now().UTC().Add(timeout + 5*time.Minute),
+				HasSliceScope:      len(sliceIDs) > 0,
+				SliceIDs:           sliceIDs,
+				WritePathGlobs:     writePathGlobs,
+				MaxChangesets:      int32(wf.Agent.MaxChangesets),
 			})
-			if kerr == nil && secret != "" {
-				agentAssign.EphemeralToken = secret
-				agentAssign.EphemeralSubjectId = agentSubjID
-				stateBytes, _ := json.Marshal(map[string]string{
-					"ephemeral_key_id":           key.ID,
-					"ephemeral_actor_subject_id": run.TriggeredBy,
-					"ephemeral_agent_account":    agentAcct,
-				})
-				_ = s.Workflows.SetRunState(ctx, run.ID, run.ExecutionEpoch, string(stateBytes))
+			cancel()
+			if kerr != nil || strings.TrimSpace(secret) == "" {
+				return nil, fmt.Errorf("mint ephemeral agent API key for actor %s: %w", mintActorID, kerr)
 			}
+			agentAssign.EphemeralToken = secret
+			agentAssign.EphemeralSubjectId = agentSubjID
+			stateBytes, _ := json.Marshal(map[string]string{
+				"ephemeral_key_id":           key.ID,
+				"ephemeral_actor_subject_id": mintActorID,
+				"ephemeral_agent_account":    agentAcct,
+			})
+			_ = s.Workflows.SetRunState(ctx, run.ID, run.ExecutionEpoch, string(stateBytes))
 		}
 		a.Agent = agentAssign
 	}
-	return a
+	return a, nil
+}
+
+func normalizeAgentWritePathGlobs(run storage.WorkflowRunRecord, rawPaths []string) ([]string, error) {
+	var boundPrefixes []string
+	if strings.TrimSpace(run.CheckoutPrefixesJSON) != "" {
+		_ = json.Unmarshal([]byte(run.CheckoutPrefixesJSON), &boundPrefixes)
+	}
+	isSliceBound := len(boundPrefixes) > 0 || strings.TrimSpace(run.TargetSliceID) != ""
+	folderPrefix := "/" + strings.Trim(path.Clean("/"+strings.TrimLeft(strings.TrimSpace(run.Folder), "/")), "/")
+	accountPrefix := "/" + strings.Trim(strings.TrimSpace(run.AccountID), "/")
+
+	if len(rawPaths) == 0 {
+		if len(boundPrefixes) == 0 {
+			return nil, nil
+		}
+		out := make([]string, 0, len(boundPrefixes))
+		for _, p := range boundPrefixes {
+			p = strings.TrimRight(strings.TrimSpace(p), "/")
+			if p != "" {
+				out = append(out, p+"/**")
+			}
+		}
+		return out, nil
+	}
+
+	out := make([]string, 0, len(rawPaths))
+	for _, wp := range rawPaths {
+		wp = strings.TrimSpace(wp)
+		if wp == "" {
+			continue
+		}
+		if strings.Contains(wp, "..") || strings.ContainsRune(wp, '\\') {
+			return nil, fmt.Errorf("agent.write_paths entry %q is invalid", wp)
+		}
+		if !strings.HasPrefix(wp, "/") {
+			if isSliceBound || folderPrefix == "/" || folderPrefix == accountPrefix {
+				wp = accountPrefix + "/" + strings.TrimLeft(wp, "/")
+			} else {
+				wp = folderPrefix + "/" + strings.TrimLeft(wp, "/")
+			}
+		} else {
+			wp = path.Clean(wp)
+		}
+		out = append(out, wp)
+	}
+	return out, nil
 }
 
 func wrapBashShebangCommand(cmd string) string {

@@ -793,7 +793,10 @@ with:
 	if err := json.Unmarshal([]byte(revRec.CompiledSpecJSON), &wfScript); err != nil {
 		t.Fatal(err)
 	}
-	assignScript := handlers.Runner.buildRunnerAssignment(alice, runRec, invRec, wfScript, storage.WorkflowLeaseRecord{LeaseID: "ls_1"}, "tok_1")
+	assignScript, err := handlers.Runner.buildRunnerAssignment(alice, nil, runRec, invRec, wfScript, storage.WorkflowLeaseRecord{LeaseID: "ls_1"}, "tok_1")
+	if err != nil {
+		t.Fatalf("buildRunnerAssignment(script): %v", err)
+	}
 	if !strings.Contains(assignScript.GetCommand(), "echo deploying-web") {
 		t.Fatalf("expected runner assignment to load bash.script body, got %q", assignScript.GetCommand())
 	}
@@ -826,7 +829,10 @@ with:
 	if err := json.Unmarshal([]byte(tplRevRec.CompiledSpecJSON), &wfTpl); err != nil {
 		t.Fatal(err)
 	}
-	assignTpl := handlers.Runner.buildRunnerAssignment(alice, tplRunRec, tplInvRec, wfTpl, storage.WorkflowLeaseRecord{LeaseID: "ls_2"}, "tok_2")
+	assignTpl, err := handlers.Runner.buildRunnerAssignment(alice, nil, tplRunRec, tplInvRec, wfTpl, storage.WorkflowLeaseRecord{LeaseID: "ls_2"}, "tok_2")
+	if err != nil {
+		t.Fatalf("buildRunnerAssignment(tpl): %v", err)
+	}
 	if !strings.Contains(assignTpl.GetCommand(), "echo $INPUT_MSG") {
 		t.Fatalf("expected template bash.script body loaded, got %q", assignTpl.GetCommand())
 	}
@@ -862,5 +868,69 @@ with:
 		if strings.HasPrefix(r.EventID, "evt_targeted_") {
 			t.Fatalf("FanOut unexpectedly launched workflow %s for targeted event %s", r.WorkflowID, r.EventID)
 		}
+	}
+
+	// 5. Scheduled BYOA agent run (TriggeredBy="system:schedule") with relative write_paths and agent.env
+	// mints a valid scoped ephemeral API key via the runner's owner subject and propagates agent.env.
+	agentRunner, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{
+		SubjectID: "user_alice",
+		Account:   "acme",
+		Name:      "agent-box",
+		Runtime:   "workflow",
+		Version:   "v0.5.0",
+	})
+	if err != nil {
+		t.Fatalf("RegisterRunner(agent-box): %v", err)
+	}
+	schedAgentWF := workflowspec.CompiledWorkflow{
+		ID:           "daily-issue-resolver",
+		Account:      "acme",
+		Folder:       "/acme",
+		Slice:        "acme/app",
+		ExecutorKind: workflowspec.ExecutorAgent,
+		TimeoutMS:    int64((30 * time.Minute) / time.Millisecond),
+		Agent: &workflowspec.AgentSpec{
+			Harness:       "agy",
+			Model:         "gemini-4-neon-high",
+			Role:          "writer",
+			WritePaths:    []string{"app/**", "loops/**"},
+			MaxChangesets: 2,
+			MaxTurns:      50,
+			Prompt:        "Resolve issues",
+			Env: map[string]string{
+				"GITSLICE_LOCAL_CI": "0",
+			},
+		},
+	}
+	schedAgentRun := storage.WorkflowRunRecord{
+		ID:                "wrun_sched_agent_1",
+		AccountID:         "acme",
+		WorkflowID:        "daily-issue-resolver",
+		InvocationID:      "winv_sched_agent_1",
+		RootRunID:         "wrun_sched_agent_1",
+		Folder:            "/acme",
+		Action:            "agent",
+		EventKind:         "schedule",
+		TriggeredBy:       "system:schedule",
+		ExecutionEpoch:    1,
+		TargetSliceHandle: "acme/app",
+	}
+	agentAssign, err := handlers.Runner.buildRunnerAssignment(
+		context.Background(),
+		agentRunner,
+		schedAgentRun,
+		storage.WorkflowInvocationRecord{ID: "winv_sched_agent_1"},
+		schedAgentWF,
+		storage.WorkflowLeaseRecord{LeaseID: "ls_agent_1"},
+		"tok_agent_1",
+	)
+	if err != nil {
+		t.Fatalf("buildRunnerAssignment(scheduled agent): %v", err)
+	}
+	if agentAssign.GetAgent() == nil || strings.TrimSpace(agentAssign.GetAgent().GetEphemeralToken()) == "" {
+		t.Fatalf("expected non-empty ephemeral_token for scheduled BYOA agent run, got %+v", agentAssign.GetAgent())
+	}
+	if agentAssign.GetEnv()["GITSLICE_LOCAL_CI"] != "0" {
+		t.Fatalf("expected agent.env GITSLICE_LOCAL_CI=0 propagated, got env=%+v", agentAssign.GetEnv())
 	}
 }
