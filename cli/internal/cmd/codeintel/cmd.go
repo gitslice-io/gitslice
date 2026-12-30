@@ -92,6 +92,36 @@ type SearchOutput struct {
 	IndexesSearched int32                `json:"indexes_searched,omitempty"`
 }
 
+type CodeMapSymbolOutput struct {
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	Line       int32  `json:"line"`
+	Receiver   string `json:"receiver,omitempty"`
+	Visibility string `json:"visibility,omitempty"`
+	Signature  string `json:"signature,omitempty"`
+	DocSummary string `json:"doc_summary,omitempty"`
+	SCIPSymbol string `json:"scip_symbol,omitempty"`
+}
+
+type CodeMapFileOutput struct {
+	Path             string                `json:"path"`
+	Language         string                `json:"language,omitempty"`
+	Precision        string                `json:"precision,omitempty"`
+	TotalSymbols     int32                 `json:"total_symbols"`
+	SymbolsTruncated bool                  `json:"symbols_truncated,omitempty"`
+	Symbols          []CodeMapSymbolOutput `json:"symbols"`
+}
+
+type CodeMapOutput struct {
+	CommitID      string              `json:"commit_id,omitempty"`
+	PathPrefix    string              `json:"path_prefix,omitempty"`
+	Precision     string              `json:"precision,omitempty"`
+	FilesReturned int32               `json:"files_returned"`
+	Truncated     bool                `json:"truncated,omitempty"`
+	Limitations   []string            `json:"limitations,omitempty"`
+	Files         []CodeMapFileOutput `json:"files"`
+}
+
 var errorHints = clibase.DomainErrorOverrides{
 	codes.Unimplemented: {
 		Message: "this server does not support CodeIntelService",
@@ -216,7 +246,38 @@ func NewCommand(app clibase.App, opts *clibase.Options) *cobra.Command {
 	searchCmd.Flags().IntVar(&searchLimit, "limit", 50, "maximum number of symbols to return (max 200)")
 	clibase.WithSchemaOutput[SearchOutput](searchCmd)
 
-	root.AddCommand(uploadCmd, listCmd, deleteCmd, resolveCmd, searchCmd)
+	// map
+	var (
+		mapSlice      string
+		mapCommit     string
+		mapSignatures bool
+		mapDocs       bool
+		mapPublicOnly bool
+		mapLimit      int
+		mapMaxSymbols int
+	)
+	mapCmd := &cobra.Command{
+		Use:   "map [path]",
+		Short: "Print a compact declaration and signature outline for a directory or file",
+		Args:  clibase.MaxArgs(1, "gs codeintel map [path] [--slice account/slice] [--commit id] [--signatures=true] [--docs] [--public-only] [--limit n] [--max-symbols n]"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			prefix := ""
+			if len(args) > 0 {
+				prefix = args[0]
+			}
+			return runCodeMap(app, cmd.Context(), *opts, mapSlice, prefix, mapCommit, !mapSignatures, mapDocs, mapPublicOnly, mapLimit, mapMaxSymbols)
+		},
+	}
+	mapCmd.Flags().StringVar(&mapSlice, "slice", "", "slice to map; defaults to workspace slice")
+	mapCmd.Flags().StringVar(&mapCommit, "commit", "", "commit id to map at (defaults to slice head)")
+	mapCmd.Flags().BoolVar(&mapSignatures, "signatures", true, "include declaration signatures")
+	mapCmd.Flags().BoolVar(&mapDocs, "docs", false, "include 1-line doc comment summaries")
+	mapCmd.Flags().BoolVar(&mapPublicOnly, "public-only", false, "only include confirmed public declarations")
+	mapCmd.Flags().IntVar(&mapLimit, "limit", 60, "maximum number of code files to include (max 200)")
+	mapCmd.Flags().IntVar(&mapMaxSymbols, "max-symbols", 30, "maximum number of symbols per file (max 100)")
+	clibase.WithSchemaOutput[CodeMapOutput](mapCmd)
+
+	root.AddCommand(uploadCmd, listCmd, deleteCmd, resolveCmd, searchCmd, mapCmd)
 	return root
 }
 
@@ -569,4 +630,120 @@ func runSearch(
 			return nil
 		})
 	})
+}
+
+func runCodeMap(
+	app clibase.App,
+	ctx context.Context,
+	opts clibase.Options,
+	slice, pathPrefix, commitID string,
+	skipSignatures, includeDocs, publicOnly bool,
+	maxFiles, maxSymbols int,
+) error {
+	pathPrefix = strings.TrimSpace(pathPrefix)
+	if strings.HasPrefix(pathPrefix, "//") {
+		pathPrefix = path.Clean("/" + strings.TrimLeft(pathPrefix, "/"))
+	}
+	return app.WithSession(ctx, func(s clibase.Session) error {
+		ref, err := s.ResolveSliceRef(slice, false)
+		if err != nil {
+			return err
+		}
+		client := corev1.NewCodeIntelServiceClient(s.Conn())
+		resp, err := client.GetCodeMap(s.Ctx(), &corev1.GetCodeMapRequest{
+			Slice:             ref,
+			CommitId:          strings.TrimSpace(commitID),
+			PathPrefix:        pathPrefix,
+			SkipSignatures:    skipSignatures,
+			IncludeDocs:       includeDocs,
+			PublicOnly:        publicOnly,
+			MaxFiles:          int32(maxFiles),
+			MaxSymbolsPerFile: int32(maxSymbols),
+		})
+		if err != nil {
+			return clibase.WithDomainErrorHints(err, errorHints)
+		}
+		files := make([]CodeMapFileOutput, 0, len(resp.GetFiles()))
+		for _, f := range resp.GetFiles() {
+			syms := make([]CodeMapSymbolOutput, 0, len(f.GetSymbols()))
+			for _, sym := range f.GetSymbols() {
+				syms = append(syms, CodeMapSymbolOutput{
+					Name:       sym.GetName(),
+					Kind:       sym.GetKind(),
+					Line:       sym.GetLine(),
+					Receiver:   sym.GetReceiver(),
+					Visibility: sym.GetVisibility(),
+					Signature:  sym.GetSignature(),
+					DocSummary: sym.GetDocSummary(),
+					SCIPSymbol: sym.GetScipSymbol(),
+				})
+			}
+			files = append(files, CodeMapFileOutput{
+				Path:             f.GetPath(),
+				Language:         f.GetLanguage(),
+				Precision:        f.GetPrecision(),
+				TotalSymbols:     f.GetTotalSymbols(),
+				SymbolsTruncated: f.GetSymbolsTruncated(),
+				Symbols:          syms,
+			})
+		}
+		out := CodeMapOutput{
+			CommitID:      resp.GetCommitId(),
+			PathPrefix:    resp.GetPathPrefix(),
+			Precision:     resp.GetPrecision(),
+			FilesReturned: resp.GetFilesReturned(),
+			Truncated:     resp.GetTruncated(),
+			Limitations:   resp.GetLimitations(),
+			Files:         files,
+		}
+		return clibase.WriteSchemaOutput[CodeMapOutput](app.Stdout(), opts, out, func() error {
+			if len(files) == 0 {
+				fmt.Fprintln(app.Stderr(), "no code files matched")
+				return nil
+			}
+			for _, f := range files {
+				lang := f.Language
+				if lang == "" {
+					lang = "unknown"
+				}
+				fmt.Fprintf(app.Stdout(), "%s (%s, %s)\n", f.Path, lang, f.Precision)
+				for _, sym := range f.Symbols {
+					vis := shortVisibilityTag(sym.Visibility)
+					display := sym.Signature
+					if display == "" {
+						display = sym.Name
+					}
+					fmt.Fprintf(app.Stdout(), "  L%-4d %-4s %-10s %s\n", sym.Line, vis, sym.Kind, display)
+					if sym.DocSummary != "" {
+						fmt.Fprintf(app.Stdout(), "        // %s\n", sym.DocSummary)
+					}
+				}
+				if f.SymbolsTruncated {
+					fmt.Fprintf(app.Stdout(), "  ... (%d total symbols)\n", f.TotalSymbols)
+				}
+			}
+			summary := fmt.Sprintf("%d file(s)", out.FilesReturned)
+			if out.Truncated {
+				summary += " (truncated)"
+			}
+			if out.Precision != "" {
+				summary += fmt.Sprintf(" [%s]", out.Precision)
+			}
+			fmt.Fprintln(app.Stderr(), summary)
+			return nil
+		})
+	})
+}
+
+func shortVisibilityTag(vis string) string {
+	switch vis {
+	case "public":
+		return "pub"
+	case "restricted":
+		return "pkg"
+	case "private":
+		return "priv"
+	default:
+		return "-"
+	}
 }

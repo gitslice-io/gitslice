@@ -32,6 +32,7 @@ type PushOptions struct {
 	NoWatch              bool
 	WatchTimeout         time.Duration
 	AutoMerge            bool
+	SemanticWarnings     bool
 	Empty                EmptyChangesetOptions
 	Review               ReviewOptions
 }
@@ -115,6 +116,11 @@ func RunPush(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 			return err
 		}
 		if !pushOpts.Land {
+			if pushOpts.SemanticWarnings {
+				if afterState, stateErr := deps.readWorkspaceState(app); stateErr == nil && strings.TrimSpace(afterState.CurrentChangesetID) != "" {
+					PrintAdvisorySemanticConflicts(app, deps, ctx, opts, cfg, afterState.CurrentChangesetID)
+				}
+			}
 			return nil
 		}
 		// If --if-changed produced a no-op without creating a changeset, do not land.
@@ -142,6 +148,9 @@ func RunPush(app clibase.App, deps Deps, ctx context.Context, opts clibase.Optio
 			}
 		}
 		if !pushOpts.Land {
+			if pushOpts.SemanticWarnings {
+				PrintAdvisorySemanticConflicts(app, deps, ctx, opts, cfg, state.CurrentChangesetID)
+			}
 			return nil
 		}
 	}

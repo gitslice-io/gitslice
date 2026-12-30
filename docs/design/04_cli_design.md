@@ -98,7 +98,8 @@ gs account ...         # create-org, members, set-member, remove-member, invite,
 gs group ...           # create, list, show, delete, add, rm
 gs slice ...           # alias: slices; create, list, info, paths, history, update [--merge-queue-mode], set-runner, secret, delete, rename, archive, unarchive, member, mirror
 gs workspace ...       # alias: ws; info, hydrate, sync, delete, agent-setup (init is hidden compatibility)
-gs cs ...              # alias: changeset; list, show, status, checks, check, allow-secrets, approve-ci, edit, attach-conversation [--from-stdin], detach-conversation, collaborators, handoff, link, explain, versions/patchsets, approve, abandon (create/update/submit/diff also exist under cs)
+gs cs ...              # alias: changeset; list, show, status, checks, check, allow-secrets, approve-ci, edit, attach-conversation [--from-stdin], detach-conversation, collaborators, handoff, link, explain [--impact [--no-conflicts] [--previews]], versions/patchsets, approve, abandon (create/update/submit/diff also exist under cs)
+gs codeintel ...       # upload, list, delete, resolve, search, map [path] [--signatures] [--docs] [--public-only]
 gs fs ...              # alias: file; ls, cat, mkdir, touch, write, upload, mv, rm
 gs shell               # interactive remote file shell
 gs import <source>     # shallow or deep Git repository import into a mounted path

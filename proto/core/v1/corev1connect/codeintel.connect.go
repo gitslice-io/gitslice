@@ -51,6 +51,12 @@ const (
 	// CodeIntelServiceSearchSymbolsProcedure is the fully-qualified name of the CodeIntelService's
 	// SearchSymbols RPC.
 	CodeIntelServiceSearchSymbolsProcedure = "/gitslice.core.v1.CodeIntelService/SearchSymbols"
+	// CodeIntelServiceAnalyzeChangesetImpactProcedure is the fully-qualified name of the
+	// CodeIntelService's AnalyzeChangesetImpact RPC.
+	CodeIntelServiceAnalyzeChangesetImpactProcedure = "/gitslice.core.v1.CodeIntelService/AnalyzeChangesetImpact"
+	// CodeIntelServiceGetCodeMapProcedure is the fully-qualified name of the CodeIntelService's
+	// GetCodeMap RPC.
+	CodeIntelServiceGetCodeMapProcedure = "/gitslice.core.v1.CodeIntelService/GetCodeMap"
 )
 
 // CodeIntelServiceClient is a client for the gitslice.core.v1.CodeIntelService service.
@@ -72,6 +78,17 @@ type CodeIntelServiceClient interface {
 	// SearchSymbols searches compiler-precise symbol definitions across a slice's
 	// active SCIP indexes by name (exact, prefix, or substring), kind, and path prefix.
 	SearchSymbols(context.Context, *connect.Request[v1.SearchSymbolsRequest]) (*connect.Response[v1.SearchSymbolsResponse], error)
+	// AnalyzeChangesetImpact computes language-agnostic semantic impact for a
+	// changeset patchset: per-file classification, changed declarations
+	// (added/deleted/signature_changed/implementation_changed) with old and new
+	// spans, authorized base-index references and implementations, downstream
+	// directory rollups, explicit analysis completeness/limitations, and optional
+	// same-slice open-changeset reference overlap warnings.
+	AnalyzeChangesetImpact(context.Context, *connect.Request[v1.AnalyzeChangesetImpactRequest]) (*connect.Response[v1.AnalyzeChangesetImpactResponse], error)
+	// GetCodeMap returns a bounded, directory-scoped file and declaration
+	// signature outline across supported languages, enriched with prebuilt exact
+	// SCIP catalog metadata when available without triggering full-index rebuilds.
+	GetCodeMap(context.Context, *connect.Request[v1.GetCodeMapRequest]) (*connect.Response[v1.GetCodeMapResponse], error)
 }
 
 // NewCodeIntelServiceClient constructs a client for the gitslice.core.v1.CodeIntelService service.
@@ -121,17 +138,31 @@ func NewCodeIntelServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			connect.WithSchema(codeIntelServiceMethods.ByName("SearchSymbols")),
 			connect.WithClientOptions(opts...),
 		),
+		analyzeChangesetImpact: connect.NewClient[v1.AnalyzeChangesetImpactRequest, v1.AnalyzeChangesetImpactResponse](
+			httpClient,
+			baseURL+CodeIntelServiceAnalyzeChangesetImpactProcedure,
+			connect.WithSchema(codeIntelServiceMethods.ByName("AnalyzeChangesetImpact")),
+			connect.WithClientOptions(opts...),
+		),
+		getCodeMap: connect.NewClient[v1.GetCodeMapRequest, v1.GetCodeMapResponse](
+			httpClient,
+			baseURL+CodeIntelServiceGetCodeMapProcedure,
+			connect.WithSchema(codeIntelServiceMethods.ByName("GetCodeMap")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // codeIntelServiceClient implements CodeIntelServiceClient.
 type codeIntelServiceClient struct {
-	uploadCodeIntelIndex *connect.Client[v1.UploadCodeIntelIndexRequest, v1.CodeIntelIndex]
-	listCodeIntelIndexes *connect.Client[v1.ListCodeIntelIndexesRequest, v1.ListCodeIntelIndexesResponse]
-	deleteCodeIntelIndex *connect.Client[v1.DeleteCodeIntelIndexRequest, v1.Empty]
-	getFileCodeIntel     *connect.Client[v1.GetFileCodeIntelRequest, v1.GetFileCodeIntelResponse]
-	resolveSymbol        *connect.Client[v1.ResolveSymbolRequest, v1.ResolveSymbolResponse]
-	searchSymbols        *connect.Client[v1.SearchSymbolsRequest, v1.SearchSymbolsResponse]
+	uploadCodeIntelIndex   *connect.Client[v1.UploadCodeIntelIndexRequest, v1.CodeIntelIndex]
+	listCodeIntelIndexes   *connect.Client[v1.ListCodeIntelIndexesRequest, v1.ListCodeIntelIndexesResponse]
+	deleteCodeIntelIndex   *connect.Client[v1.DeleteCodeIntelIndexRequest, v1.Empty]
+	getFileCodeIntel       *connect.Client[v1.GetFileCodeIntelRequest, v1.GetFileCodeIntelResponse]
+	resolveSymbol          *connect.Client[v1.ResolveSymbolRequest, v1.ResolveSymbolResponse]
+	searchSymbols          *connect.Client[v1.SearchSymbolsRequest, v1.SearchSymbolsResponse]
+	analyzeChangesetImpact *connect.Client[v1.AnalyzeChangesetImpactRequest, v1.AnalyzeChangesetImpactResponse]
+	getCodeMap             *connect.Client[v1.GetCodeMapRequest, v1.GetCodeMapResponse]
 }
 
 // UploadCodeIntelIndex calls gitslice.core.v1.CodeIntelService.UploadCodeIntelIndex.
@@ -164,6 +195,16 @@ func (c *codeIntelServiceClient) SearchSymbols(ctx context.Context, req *connect
 	return c.searchSymbols.CallUnary(ctx, req)
 }
 
+// AnalyzeChangesetImpact calls gitslice.core.v1.CodeIntelService.AnalyzeChangesetImpact.
+func (c *codeIntelServiceClient) AnalyzeChangesetImpact(ctx context.Context, req *connect.Request[v1.AnalyzeChangesetImpactRequest]) (*connect.Response[v1.AnalyzeChangesetImpactResponse], error) {
+	return c.analyzeChangesetImpact.CallUnary(ctx, req)
+}
+
+// GetCodeMap calls gitslice.core.v1.CodeIntelService.GetCodeMap.
+func (c *codeIntelServiceClient) GetCodeMap(ctx context.Context, req *connect.Request[v1.GetCodeMapRequest]) (*connect.Response[v1.GetCodeMapResponse], error) {
+	return c.getCodeMap.CallUnary(ctx, req)
+}
+
 // CodeIntelServiceHandler is an implementation of the gitslice.core.v1.CodeIntelService service.
 type CodeIntelServiceHandler interface {
 	// UploadCodeIntelIndex ingests a raw or gzip-compressed SCIP index for a
@@ -183,6 +224,17 @@ type CodeIntelServiceHandler interface {
 	// SearchSymbols searches compiler-precise symbol definitions across a slice's
 	// active SCIP indexes by name (exact, prefix, or substring), kind, and path prefix.
 	SearchSymbols(context.Context, *connect.Request[v1.SearchSymbolsRequest]) (*connect.Response[v1.SearchSymbolsResponse], error)
+	// AnalyzeChangesetImpact computes language-agnostic semantic impact for a
+	// changeset patchset: per-file classification, changed declarations
+	// (added/deleted/signature_changed/implementation_changed) with old and new
+	// spans, authorized base-index references and implementations, downstream
+	// directory rollups, explicit analysis completeness/limitations, and optional
+	// same-slice open-changeset reference overlap warnings.
+	AnalyzeChangesetImpact(context.Context, *connect.Request[v1.AnalyzeChangesetImpactRequest]) (*connect.Response[v1.AnalyzeChangesetImpactResponse], error)
+	// GetCodeMap returns a bounded, directory-scoped file and declaration
+	// signature outline across supported languages, enriched with prebuilt exact
+	// SCIP catalog metadata when available without triggering full-index rebuilds.
+	GetCodeMap(context.Context, *connect.Request[v1.GetCodeMapRequest]) (*connect.Response[v1.GetCodeMapResponse], error)
 }
 
 // NewCodeIntelServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -228,6 +280,18 @@ func NewCodeIntelServiceHandler(svc CodeIntelServiceHandler, opts ...connect.Han
 		connect.WithSchema(codeIntelServiceMethods.ByName("SearchSymbols")),
 		connect.WithHandlerOptions(opts...),
 	)
+	codeIntelServiceAnalyzeChangesetImpactHandler := connect.NewUnaryHandler(
+		CodeIntelServiceAnalyzeChangesetImpactProcedure,
+		svc.AnalyzeChangesetImpact,
+		connect.WithSchema(codeIntelServiceMethods.ByName("AnalyzeChangesetImpact")),
+		connect.WithHandlerOptions(opts...),
+	)
+	codeIntelServiceGetCodeMapHandler := connect.NewUnaryHandler(
+		CodeIntelServiceGetCodeMapProcedure,
+		svc.GetCodeMap,
+		connect.WithSchema(codeIntelServiceMethods.ByName("GetCodeMap")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/gitslice.core.v1.CodeIntelService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case CodeIntelServiceUploadCodeIntelIndexProcedure:
@@ -242,6 +306,10 @@ func NewCodeIntelServiceHandler(svc CodeIntelServiceHandler, opts ...connect.Han
 			codeIntelServiceResolveSymbolHandler.ServeHTTP(w, r)
 		case CodeIntelServiceSearchSymbolsProcedure:
 			codeIntelServiceSearchSymbolsHandler.ServeHTTP(w, r)
+		case CodeIntelServiceAnalyzeChangesetImpactProcedure:
+			codeIntelServiceAnalyzeChangesetImpactHandler.ServeHTTP(w, r)
+		case CodeIntelServiceGetCodeMapProcedure:
+			codeIntelServiceGetCodeMapHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -273,4 +341,12 @@ func (UnimplementedCodeIntelServiceHandler) ResolveSymbol(context.Context, *conn
 
 func (UnimplementedCodeIntelServiceHandler) SearchSymbols(context.Context, *connect.Request[v1.SearchSymbolsRequest]) (*connect.Response[v1.SearchSymbolsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CodeIntelService.SearchSymbols is not implemented"))
+}
+
+func (UnimplementedCodeIntelServiceHandler) AnalyzeChangesetImpact(context.Context, *connect.Request[v1.AnalyzeChangesetImpactRequest]) (*connect.Response[v1.AnalyzeChangesetImpactResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CodeIntelService.AnalyzeChangesetImpact is not implemented"))
+}
+
+func (UnimplementedCodeIntelServiceHandler) GetCodeMap(context.Context, *connect.Request[v1.GetCodeMapRequest]) (*connect.Response[v1.GetCodeMapResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.CodeIntelService.GetCodeMap is not implemented"))
 }

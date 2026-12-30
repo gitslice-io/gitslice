@@ -19,12 +19,14 @@ import (
 const _ = grpc.SupportPackageIsVersion7
 
 const (
-	CodeIntelService_UploadCodeIntelIndex_FullMethodName = "/gitslice.core.v1.CodeIntelService/UploadCodeIntelIndex"
-	CodeIntelService_ListCodeIntelIndexes_FullMethodName = "/gitslice.core.v1.CodeIntelService/ListCodeIntelIndexes"
-	CodeIntelService_DeleteCodeIntelIndex_FullMethodName = "/gitslice.core.v1.CodeIntelService/DeleteCodeIntelIndex"
-	CodeIntelService_GetFileCodeIntel_FullMethodName     = "/gitslice.core.v1.CodeIntelService/GetFileCodeIntel"
-	CodeIntelService_ResolveSymbol_FullMethodName        = "/gitslice.core.v1.CodeIntelService/ResolveSymbol"
-	CodeIntelService_SearchSymbols_FullMethodName        = "/gitslice.core.v1.CodeIntelService/SearchSymbols"
+	CodeIntelService_UploadCodeIntelIndex_FullMethodName   = "/gitslice.core.v1.CodeIntelService/UploadCodeIntelIndex"
+	CodeIntelService_ListCodeIntelIndexes_FullMethodName   = "/gitslice.core.v1.CodeIntelService/ListCodeIntelIndexes"
+	CodeIntelService_DeleteCodeIntelIndex_FullMethodName   = "/gitslice.core.v1.CodeIntelService/DeleteCodeIntelIndex"
+	CodeIntelService_GetFileCodeIntel_FullMethodName       = "/gitslice.core.v1.CodeIntelService/GetFileCodeIntel"
+	CodeIntelService_ResolveSymbol_FullMethodName          = "/gitslice.core.v1.CodeIntelService/ResolveSymbol"
+	CodeIntelService_SearchSymbols_FullMethodName          = "/gitslice.core.v1.CodeIntelService/SearchSymbols"
+	CodeIntelService_AnalyzeChangesetImpact_FullMethodName = "/gitslice.core.v1.CodeIntelService/AnalyzeChangesetImpact"
+	CodeIntelService_GetCodeMap_FullMethodName             = "/gitslice.core.v1.CodeIntelService/GetCodeMap"
 )
 
 // CodeIntelServiceClient is the client API for CodeIntelService service.
@@ -48,6 +50,17 @@ type CodeIntelServiceClient interface {
 	// SearchSymbols searches compiler-precise symbol definitions across a slice's
 	// active SCIP indexes by name (exact, prefix, or substring), kind, and path prefix.
 	SearchSymbols(ctx context.Context, in *SearchSymbolsRequest, opts ...grpc.CallOption) (*SearchSymbolsResponse, error)
+	// AnalyzeChangesetImpact computes language-agnostic semantic impact for a
+	// changeset patchset: per-file classification, changed declarations
+	// (added/deleted/signature_changed/implementation_changed) with old and new
+	// spans, authorized base-index references and implementations, downstream
+	// directory rollups, explicit analysis completeness/limitations, and optional
+	// same-slice open-changeset reference overlap warnings.
+	AnalyzeChangesetImpact(ctx context.Context, in *AnalyzeChangesetImpactRequest, opts ...grpc.CallOption) (*AnalyzeChangesetImpactResponse, error)
+	// GetCodeMap returns a bounded, directory-scoped file and declaration
+	// signature outline across supported languages, enriched with prebuilt exact
+	// SCIP catalog metadata when available without triggering full-index rebuilds.
+	GetCodeMap(ctx context.Context, in *GetCodeMapRequest, opts ...grpc.CallOption) (*GetCodeMapResponse, error)
 }
 
 type codeIntelServiceClient struct {
@@ -112,6 +125,24 @@ func (c *codeIntelServiceClient) SearchSymbols(ctx context.Context, in *SearchSy
 	return out, nil
 }
 
+func (c *codeIntelServiceClient) AnalyzeChangesetImpact(ctx context.Context, in *AnalyzeChangesetImpactRequest, opts ...grpc.CallOption) (*AnalyzeChangesetImpactResponse, error) {
+	out := new(AnalyzeChangesetImpactResponse)
+	err := c.cc.Invoke(ctx, CodeIntelService_AnalyzeChangesetImpact_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *codeIntelServiceClient) GetCodeMap(ctx context.Context, in *GetCodeMapRequest, opts ...grpc.CallOption) (*GetCodeMapResponse, error) {
+	out := new(GetCodeMapResponse)
+	err := c.cc.Invoke(ctx, CodeIntelService_GetCodeMap_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CodeIntelServiceServer is the server API for CodeIntelService service.
 // All implementations should embed UnimplementedCodeIntelServiceServer
 // for forward compatibility
@@ -133,6 +164,17 @@ type CodeIntelServiceServer interface {
 	// SearchSymbols searches compiler-precise symbol definitions across a slice's
 	// active SCIP indexes by name (exact, prefix, or substring), kind, and path prefix.
 	SearchSymbols(context.Context, *SearchSymbolsRequest) (*SearchSymbolsResponse, error)
+	// AnalyzeChangesetImpact computes language-agnostic semantic impact for a
+	// changeset patchset: per-file classification, changed declarations
+	// (added/deleted/signature_changed/implementation_changed) with old and new
+	// spans, authorized base-index references and implementations, downstream
+	// directory rollups, explicit analysis completeness/limitations, and optional
+	// same-slice open-changeset reference overlap warnings.
+	AnalyzeChangesetImpact(context.Context, *AnalyzeChangesetImpactRequest) (*AnalyzeChangesetImpactResponse, error)
+	// GetCodeMap returns a bounded, directory-scoped file and declaration
+	// signature outline across supported languages, enriched with prebuilt exact
+	// SCIP catalog metadata when available without triggering full-index rebuilds.
+	GetCodeMap(context.Context, *GetCodeMapRequest) (*GetCodeMapResponse, error)
 }
 
 // UnimplementedCodeIntelServiceServer should be embedded to have forward compatible implementations.
@@ -156,6 +198,12 @@ func (UnimplementedCodeIntelServiceServer) ResolveSymbol(context.Context, *Resol
 }
 func (UnimplementedCodeIntelServiceServer) SearchSymbols(context.Context, *SearchSymbolsRequest) (*SearchSymbolsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SearchSymbols not implemented")
+}
+func (UnimplementedCodeIntelServiceServer) AnalyzeChangesetImpact(context.Context, *AnalyzeChangesetImpactRequest) (*AnalyzeChangesetImpactResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method AnalyzeChangesetImpact not implemented")
+}
+func (UnimplementedCodeIntelServiceServer) GetCodeMap(context.Context, *GetCodeMapRequest) (*GetCodeMapResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetCodeMap not implemented")
 }
 
 // UnsafeCodeIntelServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -277,6 +325,42 @@ func _CodeIntelService_SearchSymbols_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CodeIntelService_AnalyzeChangesetImpact_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AnalyzeChangesetImpactRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CodeIntelServiceServer).AnalyzeChangesetImpact(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CodeIntelService_AnalyzeChangesetImpact_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CodeIntelServiceServer).AnalyzeChangesetImpact(ctx, req.(*AnalyzeChangesetImpactRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CodeIntelService_GetCodeMap_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCodeMapRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CodeIntelServiceServer).GetCodeMap(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CodeIntelService_GetCodeMap_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CodeIntelServiceServer).GetCodeMap(ctx, req.(*GetCodeMapRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CodeIntelService_ServiceDesc is the grpc.ServiceDesc for CodeIntelService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -307,6 +391,14 @@ var CodeIntelService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SearchSymbols",
 			Handler:    _CodeIntelService_SearchSymbols_Handler,
+		},
+		{
+			MethodName: "AnalyzeChangesetImpact",
+			Handler:    _CodeIntelService_AnalyzeChangesetImpact_Handler,
+		},
+		{
+			MethodName: "GetCodeMap",
+			Handler:    _CodeIntelService_GetCodeMap_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -164,3 +164,81 @@ func (b *Backend) findSemanticReferences(ctx context.Context, args codeIntelPosA
 	}
 	return out, nil
 }
+
+func (b *Backend) codeIntelImpact() CodeIntelImpactClient {
+	ci := b.codeIntel()
+	if ci == nil {
+		return nil
+	}
+	if ic, ok := ci.(CodeIntelImpactClient); ok {
+		return ic
+	}
+	return nil
+}
+
+func (b *Backend) changesetImpact(ctx context.Context, raw json.RawMessage) (any, error) {
+	ic := b.codeIntelImpact()
+	if ic == nil {
+		return nil, newUserError("codeintel_unavailable", "changeset impact analysis is not available on this server", "Upgrade the server to a version supporting CodeIntelService.AnalyzeChangesetImpact.")
+	}
+	var args struct {
+		ChangesetID            string `json:"changeset_id"`
+		PatchsetID             string `json:"patchset_id"`
+		MaxChangedSymbols      int32  `json:"max_changed_symbols"`
+		MaxReferencesPerSymbol int32  `json:"max_references_per_symbol"`
+		IncludeOpenConflicts   bool   `json:"include_open_conflicts"`
+		IncludePreviews        bool   `json:"include_previews"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, badArgs(err)
+	}
+	if strings.TrimSpace(args.ChangesetID) == "" {
+		return nil, newUserError("invalid_arguments", "changeset_id is required", "Pass changeset_id.")
+	}
+	return ic.AnalyzeChangesetImpact(b.ctx(ctx), &corev1.AnalyzeChangesetImpactRequest{
+		ChangesetId:            strings.TrimSpace(args.ChangesetID),
+		PatchsetId:             strings.TrimSpace(args.PatchsetID),
+		MaxChangedSymbols:      args.MaxChangedSymbols,
+		MaxReferencesPerSymbol: args.MaxReferencesPerSymbol,
+		IncludeOpenConflicts:   args.IncludeOpenConflicts,
+		IncludePreviews:        args.IncludePreviews,
+	})
+}
+
+func (b *Backend) codeMap(ctx context.Context, raw json.RawMessage) (any, error) {
+	ic := b.codeIntelImpact()
+	if ic == nil {
+		return nil, newUserError("codeintel_unavailable", "code map is not available on this server", "Upgrade the server to a version supporting CodeIntelService.GetCodeMap.")
+	}
+	var args struct {
+		Slice             string `json:"slice"`
+		Commit            string `json:"commit"`
+		PathPrefix        string `json:"path_prefix"`
+		SkipSignatures    bool   `json:"skip_signatures"`
+		IncludeDocs       bool   `json:"include_docs"`
+		PublicOnly        bool   `json:"public_only"`
+		MaxFiles          int32  `json:"max_files"`
+		MaxSymbolsPerFile int32  `json:"max_symbols_per_file"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, badArgs(err)
+	}
+	s, err := b.slice(ctx, args.Slice)
+	if err != nil {
+		return nil, err
+	}
+	prefix := strings.TrimSpace(args.PathPrefix)
+	if strings.HasPrefix(prefix, "//") {
+		prefix = "/" + strings.TrimLeft(prefix, "/")
+	}
+	return ic.GetCodeMap(b.ctx(ctx), &corev1.GetCodeMapRequest{
+		Slice:             s.Ref,
+		CommitId:          strings.TrimSpace(args.Commit),
+		PathPrefix:        prefix,
+		SkipSignatures:    args.SkipSignatures,
+		IncludeDocs:       args.IncludeDocs,
+		PublicOnly:        args.PublicOnly,
+		MaxFiles:          args.MaxFiles,
+		MaxSymbolsPerFile: args.MaxSymbolsPerFile,
+	})
+}

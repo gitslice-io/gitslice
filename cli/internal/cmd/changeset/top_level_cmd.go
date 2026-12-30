@@ -41,6 +41,7 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 	pushWait := false
 	pushNoWatch := false
 	pushAutoMerge := true
+	pushSemanticWarnings := false
 	pushNoVerify := false
 	pushLocalCI := false
 	pushNoLocalCI := false
@@ -115,6 +116,7 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 				NoWatch:              pushNoWatch,
 				WatchTimeout:         watchTimeout,
 				AutoMerge:            pushAutoMerge,
+				SemanticWarnings:     pushSemanticWarnings,
 				Empty:                pushEmpty,
 				Review:               pushReview,
 			})
@@ -139,6 +141,7 @@ func NewTopLevelPushCommand(app clibase.App, opts *clibase.Options, deps Deps) *
 	cmd.Flags().BoolVar(&pushWait, "wait", pushWait, "with --land, block with live check progress until landed or evicted")
 	cmd.Flags().BoolVar(&pushNoWatch, "no-watch", pushNoWatch, "with --land, return immediately after enqueueing without waiting")
 	cmd.Flags().BoolVar(&pushAutoMerge, "auto-merge", pushAutoMerge, "with --land, allow automatic merge/rebase onto the latest base if stale")
+	cmd.Flags().BoolVar(&pushSemanticWarnings, "semantic-warnings", pushSemanticWarnings, "check open draft changesets in the slice for advisory semantic reference overlaps after pushing")
 	cmd.Flags().StringVar(&pushWatchTimeout, "watch-timeout", pushWatchTimeout, "with --land, maximum time to wait for checks and landing (implies --wait unless --no-watch is set)")
 	cmd.Flags().BoolVar(&pushNoVerify, "no-verify", pushNoVerify, "skip local .gitslice/config.yaml hooks")
 	cmd.Flags().BoolVar(&pushLocalCI, "local-ci", pushLocalCI, "run containerized CI checks locally (.gitslice/Dockerfile) and upload results + logs")

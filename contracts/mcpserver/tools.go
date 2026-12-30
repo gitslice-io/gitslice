@@ -229,6 +229,34 @@ func (b *Backend) Tools() []Tool {
 			Call: b.findReferences,
 		},
 		{
+			Name:        "changeset_impact",
+			Description: "Analyze language-agnostic semantic impact of a changeset patchset: per-file classification, changed declarations (added/deleted/signature_changed/implementation_changed), authorized base-index references and implementations, downstream directories, explicit completeness/limitations, and optional peer open-changeset overlaps.",
+			InputSchema: Schema([]string{"changeset_id"}, map[string]any{
+				"changeset_id":              Str("Changeset ID or short handle."),
+				"patchset_id":               Str("Optional patchset ID (defaults to current patchset)."),
+				"max_changed_symbols":       map[string]any{"type": "integer", "description": "Maximum changed symbols to return (default 50, max 200)."},
+				"max_references_per_symbol": map[string]any{"type": "integer", "description": "Maximum authorized references per symbol (default 20, max 100)."},
+				"include_open_conflicts":    map[string]any{"type": "boolean", "description": "Check peer open draft changesets in the same slice for referencing-file overlaps (default false)."},
+				"include_previews":          map[string]any{"type": "boolean", "description": "Hydrate single-line previews for returned reference sites (default false)."},
+			}),
+			Call: b.changesetImpact,
+		},
+		{
+			Name:        "code_map",
+			Description: "Return a compact, directory-scoped declaration and signature outline across supported languages (Go, TypeScript/JS, Python, Rust, Java, C#, Kotlin, Swift, C/C++, Protobuf), enriched with exact-commit SCIP symbols when indexed.",
+			InputSchema: Schema(nil, map[string]any{
+				"slice":                Str(sliceArg),
+				"commit":               Str("Optional commit ID; defaults to current HEAD."),
+				"path_prefix":          Str("Optional directory or file prefix inside the slice."),
+				"skip_signatures":      map[string]any{"type": "boolean", "description": "Omit declaration signatures (default false)."},
+				"include_docs":         map[string]any{"type": "boolean", "description": "Include 1-line doc comment summaries (default false)."},
+				"public_only":          map[string]any{"type": "boolean", "description": "Return only confirmed public declarations (default false)."},
+				"max_files":            map[string]any{"type": "integer", "description": "Maximum files to return (default 60, max 200)."},
+				"max_symbols_per_file": map[string]any{"type": "integer", "description": "Maximum symbols per file (default 30, max 100)."},
+			}),
+			Call: b.codeMap,
+		},
+		{
 			Name:        "history",
 			Description: "Commits that changed a path (or the slice), newest first, with the changeset that landed each.",
 			InputSchema: Schema(nil, map[string]any{

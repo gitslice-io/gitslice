@@ -32,6 +32,37 @@ func (f *fakeCodeIntelClient) SearchSymbols(_ context.Context, req *corev1.Searc
 	return &corev1.SearchSymbolsResponse{}, nil
 }
 
+func (f *fakeCodeIntelClient) AnalyzeChangesetImpact(_ context.Context, req *corev1.AnalyzeChangesetImpactRequest) (*corev1.AnalyzeChangesetImpactResponse, error) {
+	return &corev1.AnalyzeChangesetImpactResponse{
+		ChangesetId:           req.GetChangesetId(),
+		PublicApiChangedFiles: 1,
+		PublicApiChangeCount:  1,
+		Coverage: &corev1.ImpactCoverage{
+			AnalysisState: "complete",
+			Precision:     "precise",
+		},
+	}, nil
+}
+
+func (f *fakeCodeIntelClient) GetCodeMap(_ context.Context, req *corev1.GetCodeMapRequest) (*corev1.GetCodeMapResponse, error) {
+	return &corev1.GetCodeMapResponse{
+		CommitId:      "sha256:abc123",
+		PathPrefix:    req.GetPathPrefix(),
+		Precision:     "precise",
+		FilesReturned: 1,
+		Files: []*corev1.CodeMapFile{
+			{
+				Path:      "/acme/app/pkg/work.go",
+				Language:  "Go",
+				Precision: "precise",
+				Symbols: []*corev1.CodeMapSymbol{
+					{Name: "DoWork", Kind: "function", Line: 10, Visibility: "public", Signature: "func DoWork() error"},
+				},
+			},
+		},
+	}, nil
+}
+
 type fakeCodeIntelSliceClient struct{}
 
 func (fakeCodeIntelSliceClient) ResolveSlice(_ context.Context, req *corev1.ResolveSliceRequest) (*corev1.Slice, error) {
@@ -138,6 +169,26 @@ func TestCodeIntelMCPTools(t *testing.T) {
 	}
 	if fakeCI.lastSearchReq.GetQuery() != "DoWork" || fakeCI.lastSearchReq.GetKind() != "function" {
 		t.Fatalf("unexpected SearchSymbolsRequest: %+v", fakeCI.lastSearchReq)
+	}
+
+	// 5. changeset_impact routes through CodeIntelService.AnalyzeChangesetImpact
+	impRes, err := b.changesetImpact(context.Background(), json.RawMessage(`{"changeset_id":"cs_123"}`))
+	if err != nil {
+		t.Fatalf("changesetImpact: %v", err)
+	}
+	impProto := impRes.(*corev1.AnalyzeChangesetImpactResponse)
+	if impProto.GetChangesetId() != "cs_123" || impProto.GetPublicApiChangeCount() != 1 {
+		t.Fatalf("unexpected changeset_impact result: %+v", impProto)
+	}
+
+	// 6. code_map routes through CodeIntelService.GetCodeMap
+	mapRes, err := b.codeMap(context.Background(), json.RawMessage(`{"path_prefix":"pkg","public_only":true}`))
+	if err != nil {
+		t.Fatalf("codeMap: %v", err)
+	}
+	mapProto := mapRes.(*corev1.GetCodeMapResponse)
+	if mapProto.GetFilesReturned() != 1 || mapProto.GetPathPrefix() != "pkg" {
+		t.Fatalf("unexpected code_map result: %+v", mapProto)
 	}
 	symMap := symRes.(map[string]any)
 	stats := symMap["stats"].(map[string]any)

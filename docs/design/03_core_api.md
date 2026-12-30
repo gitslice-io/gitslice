@@ -335,7 +335,8 @@ with overlapping same-account slice reuse, ancestor diff-mapping, and
 import-aware fallback; [06_indexing.md](06_indexing.md)):
 
 - `UploadCodeIntelIndex`, `ListCodeIntelIndexes`, `DeleteCodeIntelIndex`,
-  `GetFileCodeIntel`, `ResolveSymbol`, `SearchSymbols`
+  `GetFileCodeIntel`, `ResolveSymbol`, `SearchSymbols`,
+  `AnalyzeChangesetImpact`, `GetCodeMap`
 - Automation runs may also upload SCIP indexes with zero user tokens via
   `POST`/`PUT /automation-codeintel` or by uploading an artifact named
   `codeintel[-<label>].scip[.gz]` to `/automation-artifacts/`

@@ -277,18 +277,29 @@ func newCSLinkCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.
 }
 
 func newCSExplainCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {
-	return &cobra.Command{
+	explainImpact := false
+	explainNoConflicts := false
+	explainPreviews := false
+	cmd := &cobra.Command{
 		Use:   "explain [changeset]",
-		Short: "Explain changeset validation inputs",
-		Args:  clibase.MaxArgs(1, "gs cs explain [changeset]"),
+		Short: "Explain changeset validation inputs and optional semantic impact",
+		Args:  clibase.MaxArgs(1, "gs cs explain [changeset] [--impact] [--no-conflicts] [--previews]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := ""
 			if len(args) > 0 {
 				id = args[0]
 			}
-			return RunChangesetExplain(app, deps, cmd.Context(), *opts, id)
+			return RunChangesetExplainWithOptions(app, deps, cmd.Context(), *opts, id, ExplainOptions{
+				Impact:          explainImpact,
+				IncludeConflict: !explainNoConflicts,
+				IncludePreviews: explainPreviews,
+			})
 		},
 	}
+	cmd.Flags().BoolVar(&explainImpact, "impact", false, "include language-agnostic semantic impact analysis (changed symbols, callers, downstream dirs, and peer conflicts)")
+	cmd.Flags().BoolVar(&explainNoConflicts, "no-conflicts", false, "with --impact, skip peer open-changeset conflict overlap scan")
+	cmd.Flags().BoolVar(&explainPreviews, "previews", false, "with --impact, hydrate single-line source previews for reference locations")
+	return cmd
 }
 
 func newCSVersionsCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Command {

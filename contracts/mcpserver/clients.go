@@ -67,6 +67,14 @@ type CodeIntelClient interface {
 	SearchSymbols(ctx context.Context, req *corev1.SearchSymbolsRequest) (*corev1.SearchSymbolsResponse, error)
 }
 
+// CodeIntelImpactClient is an optional capability interface satisfied by
+// CodeIntelClient implementations that also support semantic impact analysis
+// and signature code maps.
+type CodeIntelImpactClient interface {
+	AnalyzeChangesetImpact(ctx context.Context, req *corev1.AnalyzeChangesetImpactRequest) (*corev1.AnalyzeChangesetImpactResponse, error)
+	GetCodeMap(ctx context.Context, req *corev1.GetCodeMapRequest) (*corev1.GetCodeMapResponse, error)
+}
+
 type grpcSliceClient struct{ c corev1.SliceServiceClient }
 
 func (g grpcSliceClient) ResolveSlice(ctx context.Context, req *corev1.ResolveSliceRequest) (*corev1.Slice, error) {
@@ -196,6 +204,14 @@ func (g grpcCodeIntelClient) ResolveSymbol(ctx context.Context, req *corev1.Reso
 
 func (g grpcCodeIntelClient) SearchSymbols(ctx context.Context, req *corev1.SearchSymbolsRequest) (*corev1.SearchSymbolsResponse, error) {
 	return g.c.SearchSymbols(ctx, req)
+}
+
+func (g grpcCodeIntelClient) AnalyzeChangesetImpact(ctx context.Context, req *corev1.AnalyzeChangesetImpactRequest) (*corev1.AnalyzeChangesetImpactResponse, error) {
+	return g.c.AnalyzeChangesetImpact(ctx, req)
+}
+
+func (g grpcCodeIntelClient) GetCodeMap(ctx context.Context, req *corev1.GetCodeMapRequest) (*corev1.GetCodeMapResponse, error) {
+	return g.c.GetCodeMap(ctx, req)
 }
 
 func (b *Backend) slices() SliceClient {

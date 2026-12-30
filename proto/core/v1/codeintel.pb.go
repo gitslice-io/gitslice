@@ -1376,6 +1376,1431 @@ func (x *SearchSymbolsResponse) GetIndexesSearched() int32 {
 	return 0
 }
 
+type AnalyzeChangesetImpactRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetId string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	// Optional patchset ID; defaults to the changeset's current patchset.
+	// An explicit unknown patchset_id returns NOT_FOUND.
+	PatchsetId string `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
+	// Maximum changed symbols to return in detail (default 50, capped at 200).
+	MaxChangedSymbols int32 `protobuf:"varint,3,opt,name=max_changed_symbols,json=maxChangedSymbols,proto3" json:"max_changed_symbols,omitempty"`
+	// Maximum authorized references to return per symbol (default 20, capped at 100).
+	MaxReferencesPerSymbol int32 `protobuf:"varint,4,opt,name=max_references_per_symbol,json=maxReferencesPerSymbol,proto3" json:"max_references_per_symbol,omitempty"`
+	// When true, include authorized peer open-changeset reference overlaps in the
+	// same authoring slice (requires authentication; defaults to false).
+	IncludeOpenConflicts bool `protobuf:"varint,5,opt,name=include_open_conflicts,json=includeOpenConflicts,proto3" json:"include_open_conflicts,omitempty"`
+	// When true, hydrate single-line source previews for returned reference sites
+	// (opt-in to avoid extra blob reads; defaults to false).
+	IncludePreviews bool `protobuf:"varint,6,opt,name=include_previews,json=includePreviews,proto3" json:"include_previews,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *AnalyzeChangesetImpactRequest) Reset() {
+	*x = AnalyzeChangesetImpactRequest{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AnalyzeChangesetImpactRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AnalyzeChangesetImpactRequest) ProtoMessage() {}
+
+func (x *AnalyzeChangesetImpactRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AnalyzeChangesetImpactRequest.ProtoReflect.Descriptor instead.
+func (*AnalyzeChangesetImpactRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *AnalyzeChangesetImpactRequest) GetChangesetId() string {
+	if x != nil {
+		return x.ChangesetId
+	}
+	return ""
+}
+
+func (x *AnalyzeChangesetImpactRequest) GetPatchsetId() string {
+	if x != nil {
+		return x.PatchsetId
+	}
+	return ""
+}
+
+func (x *AnalyzeChangesetImpactRequest) GetMaxChangedSymbols() int32 {
+	if x != nil {
+		return x.MaxChangedSymbols
+	}
+	return 0
+}
+
+func (x *AnalyzeChangesetImpactRequest) GetMaxReferencesPerSymbol() int32 {
+	if x != nil {
+		return x.MaxReferencesPerSymbol
+	}
+	return 0
+}
+
+func (x *AnalyzeChangesetImpactRequest) GetIncludeOpenConflicts() bool {
+	if x != nil {
+		return x.IncludeOpenConflicts
+	}
+	return false
+}
+
+func (x *AnalyzeChangesetImpactRequest) GetIncludePreviews() bool {
+	if x != nil {
+		return x.IncludePreviews
+	}
+	return false
+}
+
+type ImpactReference struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Location *CodeIntelLocation     `protobuf:"bytes,1,opt,name=location,proto3" json:"location,omitempty"`
+	// "precise", "precise_mapped", or "heuristic".
+	Precision string `protobuf:"bytes,2,opt,name=precision,proto3" json:"precision,omitempty"`
+	// True when location.path is also modified in the analyzed changeset.
+	InChangedFile bool `protobuf:"varint,3,opt,name=in_changed_file,json=inChangedFile,proto3" json:"in_changed_file,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ImpactReference) Reset() {
+	*x = ImpactReference{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ImpactReference) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ImpactReference) ProtoMessage() {}
+
+func (x *ImpactReference) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ImpactReference.ProtoReflect.Descriptor instead.
+func (*ImpactReference) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ImpactReference) GetLocation() *CodeIntelLocation {
+	if x != nil {
+		return x.Location
+	}
+	return nil
+}
+
+func (x *ImpactReference) GetPrecision() string {
+	if x != nil {
+		return x.Precision
+	}
+	return ""
+}
+
+func (x *ImpactReference) GetInChangedFile() bool {
+	if x != nil {
+		return x.InChangedFile
+	}
+	return false
+}
+
+type ImpactChangedSymbol struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Kind  string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	Path  string                 `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
+	// 1-based line in the new snapshot (0 when deleted).
+	NewLine int32 `protobuf:"varint,4,opt,name=new_line,json=newLine,proto3" json:"new_line,omitempty"`
+	// 1-based line in the base snapshot (0 when added).
+	OldLine  int32  `protobuf:"varint,5,opt,name=old_line,json=oldLine,proto3" json:"old_line,omitempty"`
+	Receiver string `protobuf:"bytes,6,opt,name=receiver,proto3" json:"receiver,omitempty"`
+	// "public", "restricted", "private", or "unknown".
+	Visibility string `protobuf:"bytes,7,opt,name=visibility,proto3" json:"visibility,omitempty"`
+	// "added", "deleted", "signature_changed", or "implementation_changed".
+	ChangeKind   string `protobuf:"bytes,8,opt,name=change_kind,json=changeKind,proto3" json:"change_kind,omitempty"`
+	OldSignature string `protobuf:"bytes,9,opt,name=old_signature,json=oldSignature,proto3" json:"old_signature,omitempty"`
+	NewSignature string `protobuf:"bytes,10,opt,name=new_signature,json=newSignature,proto3" json:"new_signature,omitempty"`
+	// Canonical SCIP symbol identifier when unambiguously resolved.
+	ScipSymbol string `protobuf:"bytes,11,opt,name=scip_symbol,json=scipSymbol,proto3" json:"scip_symbol,omitempty"`
+	// Reference graph precision: "precise", "precise_mapped", "heuristic", or "".
+	Precision string `protobuf:"bytes,12,opt,name=precision,proto3" json:"precision,omitempty"`
+	// Commit ID of the SCIP index used for this symbol's references (when precise/mapped).
+	IndexedCommitId string `protobuf:"bytes,13,opt,name=indexed_commit_id,json=indexedCommitId,proto3" json:"indexed_commit_id,omitempty"`
+	// Authorized reference counts observed within the slice's allowed paths.
+	ObservedReferenceCount      int32              `protobuf:"varint,14,opt,name=observed_reference_count,json=observedReferenceCount,proto3" json:"observed_reference_count,omitempty"`
+	ExternalReferenceCount      int32              `protobuf:"varint,15,opt,name=external_reference_count,json=externalReferenceCount,proto3" json:"external_reference_count,omitempty"`
+	InChangedFileReferenceCount int32              `protobuf:"varint,16,opt,name=in_changed_file_reference_count,json=inChangedFileReferenceCount,proto3" json:"in_changed_file_reference_count,omitempty"`
+	ReferencesTruncated         bool               `protobuf:"varint,17,opt,name=references_truncated,json=referencesTruncated,proto3" json:"references_truncated,omitempty"`
+	References                  []*ImpactReference `protobuf:"bytes,18,rep,name=references,proto3" json:"references,omitempty"`
+	ObservedImplementationCount int32              `protobuf:"varint,19,opt,name=observed_implementation_count,json=observedImplementationCount,proto3" json:"observed_implementation_count,omitempty"`
+	ImplementationsTruncated    bool               `protobuf:"varint,20,opt,name=implementations_truncated,json=implementationsTruncated,proto3" json:"implementations_truncated,omitempty"`
+	Implementations             []*ImpactReference `protobuf:"bytes,21,rep,name=implementations,proto3" json:"implementations,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
+}
+
+func (x *ImpactChangedSymbol) Reset() {
+	*x = ImpactChangedSymbol{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ImpactChangedSymbol) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ImpactChangedSymbol) ProtoMessage() {}
+
+func (x *ImpactChangedSymbol) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ImpactChangedSymbol.ProtoReflect.Descriptor instead.
+func (*ImpactChangedSymbol) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *ImpactChangedSymbol) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ImpactChangedSymbol) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *ImpactChangedSymbol) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *ImpactChangedSymbol) GetNewLine() int32 {
+	if x != nil {
+		return x.NewLine
+	}
+	return 0
+}
+
+func (x *ImpactChangedSymbol) GetOldLine() int32 {
+	if x != nil {
+		return x.OldLine
+	}
+	return 0
+}
+
+func (x *ImpactChangedSymbol) GetReceiver() string {
+	if x != nil {
+		return x.Receiver
+	}
+	return ""
+}
+
+func (x *ImpactChangedSymbol) GetVisibility() string {
+	if x != nil {
+		return x.Visibility
+	}
+	return ""
+}
+
+func (x *ImpactChangedSymbol) GetChangeKind() string {
+	if x != nil {
+		return x.ChangeKind
+	}
+	return ""
+}
+
+func (x *ImpactChangedSymbol) GetOldSignature() string {
+	if x != nil {
+		return x.OldSignature
+	}
+	return ""
+}
+
+func (x *ImpactChangedSymbol) GetNewSignature() string {
+	if x != nil {
+		return x.NewSignature
+	}
+	return ""
+}
+
+func (x *ImpactChangedSymbol) GetScipSymbol() string {
+	if x != nil {
+		return x.ScipSymbol
+	}
+	return ""
+}
+
+func (x *ImpactChangedSymbol) GetPrecision() string {
+	if x != nil {
+		return x.Precision
+	}
+	return ""
+}
+
+func (x *ImpactChangedSymbol) GetIndexedCommitId() string {
+	if x != nil {
+		return x.IndexedCommitId
+	}
+	return ""
+}
+
+func (x *ImpactChangedSymbol) GetObservedReferenceCount() int32 {
+	if x != nil {
+		return x.ObservedReferenceCount
+	}
+	return 0
+}
+
+func (x *ImpactChangedSymbol) GetExternalReferenceCount() int32 {
+	if x != nil {
+		return x.ExternalReferenceCount
+	}
+	return 0
+}
+
+func (x *ImpactChangedSymbol) GetInChangedFileReferenceCount() int32 {
+	if x != nil {
+		return x.InChangedFileReferenceCount
+	}
+	return 0
+}
+
+func (x *ImpactChangedSymbol) GetReferencesTruncated() bool {
+	if x != nil {
+		return x.ReferencesTruncated
+	}
+	return false
+}
+
+func (x *ImpactChangedSymbol) GetReferences() []*ImpactReference {
+	if x != nil {
+		return x.References
+	}
+	return nil
+}
+
+func (x *ImpactChangedSymbol) GetObservedImplementationCount() int32 {
+	if x != nil {
+		return x.ObservedImplementationCount
+	}
+	return 0
+}
+
+func (x *ImpactChangedSymbol) GetImplementationsTruncated() bool {
+	if x != nil {
+		return x.ImplementationsTruncated
+	}
+	return false
+}
+
+func (x *ImpactChangedSymbol) GetImplementations() []*ImpactReference {
+	if x != nil {
+		return x.Implementations
+	}
+	return nil
+}
+
+type ImpactFileSummary struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Path  string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	// "added", "modified", or "deleted".
+	EditKind string `protobuf:"bytes,2,opt,name=edit_kind,json=editKind,proto3" json:"edit_kind,omitempty"`
+	// "public_api_changed", "implementation_only", "no_semantic_change",
+	// "config_or_build", "non_code", "unknown", or "skipped".
+	ImpactKind string `protobuf:"bytes,3,opt,name=impact_kind,json=impactKind,proto3" json:"impact_kind,omitempty"`
+	// Graph coverage precision for this file: "precise", "precise_mapped", "heuristic", or "".
+	Precision            string `protobuf:"bytes,4,opt,name=precision,proto3" json:"precision,omitempty"`
+	Language             string `protobuf:"bytes,5,opt,name=language,proto3" json:"language,omitempty"`
+	ChangedSymbolCount   int32  `protobuf:"varint,6,opt,name=changed_symbol_count,json=changedSymbolCount,proto3" json:"changed_symbol_count,omitempty"`
+	PublicApiChangeCount int32  `protobuf:"varint,7,opt,name=public_api_change_count,json=publicApiChangeCount,proto3" json:"public_api_change_count,omitempty"`
+	// Optional reason when impact_kind is "unknown" or "skipped".
+	Limitation    string `protobuf:"bytes,8,opt,name=limitation,proto3" json:"limitation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ImpactFileSummary) Reset() {
+	*x = ImpactFileSummary{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ImpactFileSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ImpactFileSummary) ProtoMessage() {}
+
+func (x *ImpactFileSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ImpactFileSummary.ProtoReflect.Descriptor instead.
+func (*ImpactFileSummary) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *ImpactFileSummary) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *ImpactFileSummary) GetEditKind() string {
+	if x != nil {
+		return x.EditKind
+	}
+	return ""
+}
+
+func (x *ImpactFileSummary) GetImpactKind() string {
+	if x != nil {
+		return x.ImpactKind
+	}
+	return ""
+}
+
+func (x *ImpactFileSummary) GetPrecision() string {
+	if x != nil {
+		return x.Precision
+	}
+	return ""
+}
+
+func (x *ImpactFileSummary) GetLanguage() string {
+	if x != nil {
+		return x.Language
+	}
+	return ""
+}
+
+func (x *ImpactFileSummary) GetChangedSymbolCount() int32 {
+	if x != nil {
+		return x.ChangedSymbolCount
+	}
+	return 0
+}
+
+func (x *ImpactFileSummary) GetPublicApiChangeCount() int32 {
+	if x != nil {
+		return x.PublicApiChangeCount
+	}
+	return 0
+}
+
+func (x *ImpactFileSummary) GetLimitation() string {
+	if x != nil {
+		return x.Limitation
+	}
+	return ""
+}
+
+type ImpactDirectorySummary struct {
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	Path                   string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	ExternalReferenceCount int32                  `protobuf:"varint,2,opt,name=external_reference_count,json=externalReferenceCount,proto3" json:"external_reference_count,omitempty"`
+	AffectedFileCount      int32                  `protobuf:"varint,3,opt,name=affected_file_count,json=affectedFileCount,proto3" json:"affected_file_count,omitempty"`
+	SampleSymbols          []string               `protobuf:"bytes,4,rep,name=sample_symbols,json=sampleSymbols,proto3" json:"sample_symbols,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *ImpactDirectorySummary) Reset() {
+	*x = ImpactDirectorySummary{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ImpactDirectorySummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ImpactDirectorySummary) ProtoMessage() {}
+
+func (x *ImpactDirectorySummary) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ImpactDirectorySummary.ProtoReflect.Descriptor instead.
+func (*ImpactDirectorySummary) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *ImpactDirectorySummary) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *ImpactDirectorySummary) GetExternalReferenceCount() int32 {
+	if x != nil {
+		return x.ExternalReferenceCount
+	}
+	return 0
+}
+
+func (x *ImpactDirectorySummary) GetAffectedFileCount() int32 {
+	if x != nil {
+		return x.AffectedFileCount
+	}
+	return 0
+}
+
+func (x *ImpactDirectorySummary) GetSampleSymbols() []string {
+	if x != nil {
+		return x.SampleSymbols
+	}
+	return nil
+}
+
+type ImpactSemanticConflict struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// "peer_touches_referencing_file" or "deleted_symbol_referenced_by_peer".
+	Kind string `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
+	// "high" (deleted symbol with exact SCIP reference) or "medium" (signature change or heuristic overlap).
+	Severity string `protobuf:"bytes,2,opt,name=severity,proto3" json:"severity,omitempty"`
+	// Evidence level: "file_overlap".
+	EvidenceLevel       string `protobuf:"bytes,3,opt,name=evidence_level,json=evidenceLevel,proto3" json:"evidence_level,omitempty"`
+	PeerChangesetId     string `protobuf:"bytes,4,opt,name=peer_changeset_id,json=peerChangesetId,proto3" json:"peer_changeset_id,omitempty"`
+	PeerChangesetHandle string `protobuf:"bytes,5,opt,name=peer_changeset_handle,json=peerChangesetHandle,proto3" json:"peer_changeset_handle,omitempty"`
+	PeerPatchsetId      string `protobuf:"bytes,6,opt,name=peer_patchset_id,json=peerPatchsetId,proto3" json:"peer_patchset_id,omitempty"`
+	PeerChangesetTitle  string `protobuf:"bytes,7,opt,name=peer_changeset_title,json=peerChangesetTitle,proto3" json:"peer_changeset_title,omitempty"`
+	PeerAuthor          string `protobuf:"bytes,8,opt,name=peer_author,json=peerAuthor,proto3" json:"peer_author,omitempty"`
+	SymbolName          string `protobuf:"bytes,9,opt,name=symbol_name,json=symbolName,proto3" json:"symbol_name,omitempty"`
+	ScipSymbol          string `protobuf:"bytes,10,opt,name=scip_symbol,json=scipSymbol,proto3" json:"scip_symbol,omitempty"`
+	DefinitionPath      string `protobuf:"bytes,11,opt,name=definition_path,json=definitionPath,proto3" json:"definition_path,omitempty"`
+	ReferencePath       string `protobuf:"bytes,12,opt,name=reference_path,json=referencePath,proto3" json:"reference_path,omitempty"`
+	ReferenceLine       int32  `protobuf:"varint,13,opt,name=reference_line,json=referenceLine,proto3" json:"reference_line,omitempty"`
+	// "precise", "precise_mapped", or "heuristic".
+	Precision     string `protobuf:"bytes,14,opt,name=precision,proto3" json:"precision,omitempty"`
+	Summary       string `protobuf:"bytes,15,opt,name=summary,proto3" json:"summary,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ImpactSemanticConflict) Reset() {
+	*x = ImpactSemanticConflict{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ImpactSemanticConflict) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ImpactSemanticConflict) ProtoMessage() {}
+
+func (x *ImpactSemanticConflict) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ImpactSemanticConflict.ProtoReflect.Descriptor instead.
+func (*ImpactSemanticConflict) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *ImpactSemanticConflict) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *ImpactSemanticConflict) GetSeverity() string {
+	if x != nil {
+		return x.Severity
+	}
+	return ""
+}
+
+func (x *ImpactSemanticConflict) GetEvidenceLevel() string {
+	if x != nil {
+		return x.EvidenceLevel
+	}
+	return ""
+}
+
+func (x *ImpactSemanticConflict) GetPeerChangesetId() string {
+	if x != nil {
+		return x.PeerChangesetId
+	}
+	return ""
+}
+
+func (x *ImpactSemanticConflict) GetPeerChangesetHandle() string {
+	if x != nil {
+		return x.PeerChangesetHandle
+	}
+	return ""
+}
+
+func (x *ImpactSemanticConflict) GetPeerPatchsetId() string {
+	if x != nil {
+		return x.PeerPatchsetId
+	}
+	return ""
+}
+
+func (x *ImpactSemanticConflict) GetPeerChangesetTitle() string {
+	if x != nil {
+		return x.PeerChangesetTitle
+	}
+	return ""
+}
+
+func (x *ImpactSemanticConflict) GetPeerAuthor() string {
+	if x != nil {
+		return x.PeerAuthor
+	}
+	return ""
+}
+
+func (x *ImpactSemanticConflict) GetSymbolName() string {
+	if x != nil {
+		return x.SymbolName
+	}
+	return ""
+}
+
+func (x *ImpactSemanticConflict) GetScipSymbol() string {
+	if x != nil {
+		return x.ScipSymbol
+	}
+	return ""
+}
+
+func (x *ImpactSemanticConflict) GetDefinitionPath() string {
+	if x != nil {
+		return x.DefinitionPath
+	}
+	return ""
+}
+
+func (x *ImpactSemanticConflict) GetReferencePath() string {
+	if x != nil {
+		return x.ReferencePath
+	}
+	return ""
+}
+
+func (x *ImpactSemanticConflict) GetReferenceLine() int32 {
+	if x != nil {
+		return x.ReferenceLine
+	}
+	return 0
+}
+
+func (x *ImpactSemanticConflict) GetPrecision() string {
+	if x != nil {
+		return x.Precision
+	}
+	return ""
+}
+
+func (x *ImpactSemanticConflict) GetSummary() string {
+	if x != nil {
+		return x.Summary
+	}
+	return ""
+}
+
+type ImpactCoverage struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Total changed files in the patchset (inside the slice).
+	TotalChangedFiles int32 `protobuf:"varint,1,opt,name=total_changed_files,json=totalChangedFiles,proto3" json:"total_changed_files,omitempty"`
+	// Changed code files analyzed by declaration extractors.
+	AnalyzedCodeFiles int32 `protobuf:"varint,2,opt,name=analyzed_code_files,json=analyzedCodeFiles,proto3" json:"analyzed_code_files,omitempty"`
+	// Changed files skipped (oversized, binary, unreadable, or past budget).
+	SkippedFiles int32 `protobuf:"varint,3,opt,name=skipped_files,json=skippedFiles,proto3" json:"skipped_files,omitempty"`
+	// Changed files with unsupported language or parse failure.
+	UnknownFiles int32 `protobuf:"varint,4,opt,name=unknown_files,json=unknownFiles,proto3" json:"unknown_files,omitempty"`
+	// Changed build/config/manifest files.
+	ConfigFiles int32 `protobuf:"varint,5,opt,name=config_files,json=configFiles,proto3" json:"config_files,omitempty"`
+	// Changed non-code files (docs, assets, etc.).
+	NonCodeFiles int32 `protobuf:"varint,6,opt,name=non_code_files,json=nonCodeFiles,proto3" json:"non_code_files,omitempty"`
+	// Analyzed code files with exact base-commit SCIP coverage.
+	ExactIndexedFiles int32 `protobuf:"varint,7,opt,name=exact_indexed_files,json=exactIndexedFiles,proto3" json:"exact_indexed_files,omitempty"`
+	// Analyzed code files with verified ancestor SCIP coverage.
+	MappedIndexedFiles int32 `protobuf:"varint,8,opt,name=mapped_indexed_files,json=mappedIndexedFiles,proto3" json:"mapped_indexed_files,omitempty"`
+	// Analyzed code files without SCIP coverage (syntax/heuristic only).
+	HeuristicFiles int32 `protobuf:"varint,9,opt,name=heuristic_files,json=heuristicFiles,proto3" json:"heuristic_files,omitempty"`
+	// Overall graph precision: "precise", "precise_mapped", "mixed", or "heuristic".
+	Precision string `protobuf:"bytes,10,opt,name=precision,proto3" json:"precision,omitempty"`
+	// Overall analysis completeness: "complete", "partial", or "unavailable".
+	AnalysisState           string   `protobuf:"bytes,11,opt,name=analysis_state,json=analysisState,proto3" json:"analysis_state,omitempty"`
+	Indexers                []string `protobuf:"bytes,12,rep,name=indexers,proto3" json:"indexers,omitempty"`
+	Limitations             []string `protobuf:"bytes,13,rep,name=limitations,proto3" json:"limitations,omitempty"`
+	FilesTruncated          bool     `protobuf:"varint,14,opt,name=files_truncated,json=filesTruncated,proto3" json:"files_truncated,omitempty"`
+	OpenChangesetsTruncated bool     `protobuf:"varint,15,opt,name=open_changesets_truncated,json=openChangesetsTruncated,proto3" json:"open_changesets_truncated,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *ImpactCoverage) Reset() {
+	*x = ImpactCoverage{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ImpactCoverage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ImpactCoverage) ProtoMessage() {}
+
+func (x *ImpactCoverage) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ImpactCoverage.ProtoReflect.Descriptor instead.
+func (*ImpactCoverage) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *ImpactCoverage) GetTotalChangedFiles() int32 {
+	if x != nil {
+		return x.TotalChangedFiles
+	}
+	return 0
+}
+
+func (x *ImpactCoverage) GetAnalyzedCodeFiles() int32 {
+	if x != nil {
+		return x.AnalyzedCodeFiles
+	}
+	return 0
+}
+
+func (x *ImpactCoverage) GetSkippedFiles() int32 {
+	if x != nil {
+		return x.SkippedFiles
+	}
+	return 0
+}
+
+func (x *ImpactCoverage) GetUnknownFiles() int32 {
+	if x != nil {
+		return x.UnknownFiles
+	}
+	return 0
+}
+
+func (x *ImpactCoverage) GetConfigFiles() int32 {
+	if x != nil {
+		return x.ConfigFiles
+	}
+	return 0
+}
+
+func (x *ImpactCoverage) GetNonCodeFiles() int32 {
+	if x != nil {
+		return x.NonCodeFiles
+	}
+	return 0
+}
+
+func (x *ImpactCoverage) GetExactIndexedFiles() int32 {
+	if x != nil {
+		return x.ExactIndexedFiles
+	}
+	return 0
+}
+
+func (x *ImpactCoverage) GetMappedIndexedFiles() int32 {
+	if x != nil {
+		return x.MappedIndexedFiles
+	}
+	return 0
+}
+
+func (x *ImpactCoverage) GetHeuristicFiles() int32 {
+	if x != nil {
+		return x.HeuristicFiles
+	}
+	return 0
+}
+
+func (x *ImpactCoverage) GetPrecision() string {
+	if x != nil {
+		return x.Precision
+	}
+	return ""
+}
+
+func (x *ImpactCoverage) GetAnalysisState() string {
+	if x != nil {
+		return x.AnalysisState
+	}
+	return ""
+}
+
+func (x *ImpactCoverage) GetIndexers() []string {
+	if x != nil {
+		return x.Indexers
+	}
+	return nil
+}
+
+func (x *ImpactCoverage) GetLimitations() []string {
+	if x != nil {
+		return x.Limitations
+	}
+	return nil
+}
+
+func (x *ImpactCoverage) GetFilesTruncated() bool {
+	if x != nil {
+		return x.FilesTruncated
+	}
+	return false
+}
+
+func (x *ImpactCoverage) GetOpenChangesetsTruncated() bool {
+	if x != nil {
+		return x.OpenChangesetsTruncated
+	}
+	return false
+}
+
+type AnalyzeChangesetImpactResponse struct {
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	ChangesetId  string                 `protobuf:"bytes,1,opt,name=changeset_id,json=changesetId,proto3" json:"changeset_id,omitempty"`
+	PatchsetId   string                 `protobuf:"bytes,2,opt,name=patchset_id,json=patchsetId,proto3" json:"patchset_id,omitempty"`
+	BaseCommitId string                 `protobuf:"bytes,3,opt,name=base_commit_id,json=baseCommitId,proto3" json:"base_commit_id,omitempty"`
+	BaseTreeId   string                 `protobuf:"bytes,4,opt,name=base_tree_id,json=baseTreeId,proto3" json:"base_tree_id,omitempty"`
+	ResultTreeId string                 `protobuf:"bytes,5,opt,name=result_tree_id,json=resultTreeId,proto3" json:"result_tree_id,omitempty"`
+	Coverage     *ImpactCoverage        `protobuf:"bytes,6,opt,name=coverage,proto3" json:"coverage,omitempty"`
+	// Summary counts computed over analyzed files and authorized references.
+	PublicApiChangedFiles      int32                     `protobuf:"varint,7,opt,name=public_api_changed_files,json=publicApiChangedFiles,proto3" json:"public_api_changed_files,omitempty"`
+	ImplementationOnlyFiles    int32                     `protobuf:"varint,8,opt,name=implementation_only_files,json=implementationOnlyFiles,proto3" json:"implementation_only_files,omitempty"`
+	TotalChangedSymbols        int32                     `protobuf:"varint,9,opt,name=total_changed_symbols,json=totalChangedSymbols,proto3" json:"total_changed_symbols,omitempty"`
+	PublicApiChangeCount       int32                     `protobuf:"varint,10,opt,name=public_api_change_count,json=publicApiChangeCount,proto3" json:"public_api_change_count,omitempty"`
+	ObservedExternalReferences int32                     `protobuf:"varint,11,opt,name=observed_external_references,json=observedExternalReferences,proto3" json:"observed_external_references,omitempty"`
+	DownstreamDirectoryCount   int32                     `protobuf:"varint,12,opt,name=downstream_directory_count,json=downstreamDirectoryCount,proto3" json:"downstream_directory_count,omitempty"`
+	Files                      []*ImpactFileSummary      `protobuf:"bytes,13,rep,name=files,proto3" json:"files,omitempty"`
+	ChangedSymbols             []*ImpactChangedSymbol    `protobuf:"bytes,14,rep,name=changed_symbols,json=changedSymbols,proto3" json:"changed_symbols,omitempty"`
+	DownstreamDirectories      []*ImpactDirectorySummary `protobuf:"bytes,15,rep,name=downstream_directories,json=downstreamDirectories,proto3" json:"downstream_directories,omitempty"`
+	SemanticConflicts          []*ImpactSemanticConflict `protobuf:"bytes,16,rep,name=semantic_conflicts,json=semanticConflicts,proto3" json:"semantic_conflicts,omitempty"`
+	SymbolsTruncated           bool                      `protobuf:"varint,17,opt,name=symbols_truncated,json=symbolsTruncated,proto3" json:"symbols_truncated,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
+}
+
+func (x *AnalyzeChangesetImpactResponse) Reset() {
+	*x = AnalyzeChangesetImpactResponse{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AnalyzeChangesetImpactResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AnalyzeChangesetImpactResponse) ProtoMessage() {}
+
+func (x *AnalyzeChangesetImpactResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AnalyzeChangesetImpactResponse.ProtoReflect.Descriptor instead.
+func (*AnalyzeChangesetImpactResponse) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetChangesetId() string {
+	if x != nil {
+		return x.ChangesetId
+	}
+	return ""
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetPatchsetId() string {
+	if x != nil {
+		return x.PatchsetId
+	}
+	return ""
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetBaseCommitId() string {
+	if x != nil {
+		return x.BaseCommitId
+	}
+	return ""
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetBaseTreeId() string {
+	if x != nil {
+		return x.BaseTreeId
+	}
+	return ""
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetResultTreeId() string {
+	if x != nil {
+		return x.ResultTreeId
+	}
+	return ""
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetCoverage() *ImpactCoverage {
+	if x != nil {
+		return x.Coverage
+	}
+	return nil
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetPublicApiChangedFiles() int32 {
+	if x != nil {
+		return x.PublicApiChangedFiles
+	}
+	return 0
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetImplementationOnlyFiles() int32 {
+	if x != nil {
+		return x.ImplementationOnlyFiles
+	}
+	return 0
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetTotalChangedSymbols() int32 {
+	if x != nil {
+		return x.TotalChangedSymbols
+	}
+	return 0
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetPublicApiChangeCount() int32 {
+	if x != nil {
+		return x.PublicApiChangeCount
+	}
+	return 0
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetObservedExternalReferences() int32 {
+	if x != nil {
+		return x.ObservedExternalReferences
+	}
+	return 0
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetDownstreamDirectoryCount() int32 {
+	if x != nil {
+		return x.DownstreamDirectoryCount
+	}
+	return 0
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetFiles() []*ImpactFileSummary {
+	if x != nil {
+		return x.Files
+	}
+	return nil
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetChangedSymbols() []*ImpactChangedSymbol {
+	if x != nil {
+		return x.ChangedSymbols
+	}
+	return nil
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetDownstreamDirectories() []*ImpactDirectorySummary {
+	if x != nil {
+		return x.DownstreamDirectories
+	}
+	return nil
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetSemanticConflicts() []*ImpactSemanticConflict {
+	if x != nil {
+		return x.SemanticConflicts
+	}
+	return nil
+}
+
+func (x *AnalyzeChangesetImpactResponse) GetSymbolsTruncated() bool {
+	if x != nil {
+		return x.SymbolsTruncated
+	}
+	return false
+}
+
+type GetCodeMapRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Slice *SliceRef              `protobuf:"bytes,1,opt,name=slice,proto3" json:"slice,omitempty"`
+	// Optional commit ID; defaults to the slice target ref's current head commit.
+	CommitId string `protobuf:"bytes,2,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	// Optional canonical or slice-relative directory/file prefix within the slice.
+	PathPrefix string `protobuf:"bytes,3,opt,name=path_prefix,json=pathPrefix,proto3" json:"path_prefix,omitempty"`
+	// Omit declaration signatures when true (default false includes signatures).
+	SkipSignatures bool `protobuf:"varint,4,opt,name=skip_signatures,json=skipSignatures,proto3" json:"skip_signatures,omitempty"`
+	// Include 1-line doc comment summaries when available (default false).
+	IncludeDocs bool `protobuf:"varint,5,opt,name=include_docs,json=includeDocs,proto3" json:"include_docs,omitempty"`
+	// Return only declarations with confirmed public visibility (default false).
+	PublicOnly bool `protobuf:"varint,6,opt,name=public_only,json=publicOnly,proto3" json:"public_only,omitempty"`
+	// Maximum code files to return (default 60, capped at 200).
+	MaxFiles int32 `protobuf:"varint,7,opt,name=max_files,json=maxFiles,proto3" json:"max_files,omitempty"`
+	// Maximum symbols per file (default 30, capped at 100).
+	MaxSymbolsPerFile int32 `protobuf:"varint,8,opt,name=max_symbols_per_file,json=maxSymbolsPerFile,proto3" json:"max_symbols_per_file,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *GetCodeMapRequest) Reset() {
+	*x = GetCodeMapRequest{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetCodeMapRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetCodeMapRequest) ProtoMessage() {}
+
+func (x *GetCodeMapRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetCodeMapRequest.ProtoReflect.Descriptor instead.
+func (*GetCodeMapRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *GetCodeMapRequest) GetSlice() *SliceRef {
+	if x != nil {
+		return x.Slice
+	}
+	return nil
+}
+
+func (x *GetCodeMapRequest) GetCommitId() string {
+	if x != nil {
+		return x.CommitId
+	}
+	return ""
+}
+
+func (x *GetCodeMapRequest) GetPathPrefix() string {
+	if x != nil {
+		return x.PathPrefix
+	}
+	return ""
+}
+
+func (x *GetCodeMapRequest) GetSkipSignatures() bool {
+	if x != nil {
+		return x.SkipSignatures
+	}
+	return false
+}
+
+func (x *GetCodeMapRequest) GetIncludeDocs() bool {
+	if x != nil {
+		return x.IncludeDocs
+	}
+	return false
+}
+
+func (x *GetCodeMapRequest) GetPublicOnly() bool {
+	if x != nil {
+		return x.PublicOnly
+	}
+	return false
+}
+
+func (x *GetCodeMapRequest) GetMaxFiles() int32 {
+	if x != nil {
+		return x.MaxFiles
+	}
+	return 0
+}
+
+func (x *GetCodeMapRequest) GetMaxSymbolsPerFile() int32 {
+	if x != nil {
+		return x.MaxSymbolsPerFile
+	}
+	return 0
+}
+
+type CodeMapSymbol struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Name     string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Kind     string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	Line     int32                  `protobuf:"varint,3,opt,name=line,proto3" json:"line,omitempty"`
+	Receiver string                 `protobuf:"bytes,4,opt,name=receiver,proto3" json:"receiver,omitempty"`
+	// "public", "restricted", "private", or "unknown".
+	Visibility    string `protobuf:"bytes,5,opt,name=visibility,proto3" json:"visibility,omitempty"`
+	Signature     string `protobuf:"bytes,6,opt,name=signature,proto3" json:"signature,omitempty"`
+	DocSummary    string `protobuf:"bytes,7,opt,name=doc_summary,json=docSummary,proto3" json:"doc_summary,omitempty"`
+	ScipSymbol    string `protobuf:"bytes,8,opt,name=scip_symbol,json=scipSymbol,proto3" json:"scip_symbol,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CodeMapSymbol) Reset() {
+	*x = CodeMapSymbol{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CodeMapSymbol) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CodeMapSymbol) ProtoMessage() {}
+
+func (x *CodeMapSymbol) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CodeMapSymbol.ProtoReflect.Descriptor instead.
+func (*CodeMapSymbol) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *CodeMapSymbol) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *CodeMapSymbol) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *CodeMapSymbol) GetLine() int32 {
+	if x != nil {
+		return x.Line
+	}
+	return 0
+}
+
+func (x *CodeMapSymbol) GetReceiver() string {
+	if x != nil {
+		return x.Receiver
+	}
+	return ""
+}
+
+func (x *CodeMapSymbol) GetVisibility() string {
+	if x != nil {
+		return x.Visibility
+	}
+	return ""
+}
+
+func (x *CodeMapSymbol) GetSignature() string {
+	if x != nil {
+		return x.Signature
+	}
+	return ""
+}
+
+func (x *CodeMapSymbol) GetDocSummary() string {
+	if x != nil {
+		return x.DocSummary
+	}
+	return ""
+}
+
+func (x *CodeMapSymbol) GetScipSymbol() string {
+	if x != nil {
+		return x.ScipSymbol
+	}
+	return ""
+}
+
+type CodeMapFile struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Path     string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	Language string                 `protobuf:"bytes,2,opt,name=language,proto3" json:"language,omitempty"`
+	// "precise", "precise_mapped", or "heuristic".
+	Precision        string           `protobuf:"bytes,3,opt,name=precision,proto3" json:"precision,omitempty"`
+	TotalSymbols     int32            `protobuf:"varint,4,opt,name=total_symbols,json=totalSymbols,proto3" json:"total_symbols,omitempty"`
+	SymbolsTruncated bool             `protobuf:"varint,5,opt,name=symbols_truncated,json=symbolsTruncated,proto3" json:"symbols_truncated,omitempty"`
+	Symbols          []*CodeMapSymbol `protobuf:"bytes,6,rep,name=symbols,proto3" json:"symbols,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *CodeMapFile) Reset() {
+	*x = CodeMapFile{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CodeMapFile) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CodeMapFile) ProtoMessage() {}
+
+func (x *CodeMapFile) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CodeMapFile.ProtoReflect.Descriptor instead.
+func (*CodeMapFile) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *CodeMapFile) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *CodeMapFile) GetLanguage() string {
+	if x != nil {
+		return x.Language
+	}
+	return ""
+}
+
+func (x *CodeMapFile) GetPrecision() string {
+	if x != nil {
+		return x.Precision
+	}
+	return ""
+}
+
+func (x *CodeMapFile) GetTotalSymbols() int32 {
+	if x != nil {
+		return x.TotalSymbols
+	}
+	return 0
+}
+
+func (x *CodeMapFile) GetSymbolsTruncated() bool {
+	if x != nil {
+		return x.SymbolsTruncated
+	}
+	return false
+}
+
+func (x *CodeMapFile) GetSymbols() []*CodeMapSymbol {
+	if x != nil {
+		return x.Symbols
+	}
+	return nil
+}
+
+type GetCodeMapResponse struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	CommitId   string                 `protobuf:"bytes,1,opt,name=commit_id,json=commitId,proto3" json:"commit_id,omitempty"`
+	PathPrefix string                 `protobuf:"bytes,2,opt,name=path_prefix,json=pathPrefix,proto3" json:"path_prefix,omitempty"`
+	// Overall precision: "precise", "mixed", or "heuristic".
+	Precision     string         `protobuf:"bytes,3,opt,name=precision,proto3" json:"precision,omitempty"`
+	FilesReturned int32          `protobuf:"varint,4,opt,name=files_returned,json=filesReturned,proto3" json:"files_returned,omitempty"`
+	Truncated     bool           `protobuf:"varint,5,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	Limitations   []string       `protobuf:"bytes,6,rep,name=limitations,proto3" json:"limitations,omitempty"`
+	Files         []*CodeMapFile `protobuf:"bytes,7,rep,name=files,proto3" json:"files,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetCodeMapResponse) Reset() {
+	*x = GetCodeMapResponse{}
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetCodeMapResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetCodeMapResponse) ProtoMessage() {}
+
+func (x *GetCodeMapResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_codeintel_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetCodeMapResponse.ProtoReflect.Descriptor instead.
+func (*GetCodeMapResponse) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_codeintel_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *GetCodeMapResponse) GetCommitId() string {
+	if x != nil {
+		return x.CommitId
+	}
+	return ""
+}
+
+func (x *GetCodeMapResponse) GetPathPrefix() string {
+	if x != nil {
+		return x.PathPrefix
+	}
+	return ""
+}
+
+func (x *GetCodeMapResponse) GetPrecision() string {
+	if x != nil {
+		return x.Precision
+	}
+	return ""
+}
+
+func (x *GetCodeMapResponse) GetFilesReturned() int32 {
+	if x != nil {
+		return x.FilesReturned
+	}
+	return 0
+}
+
+func (x *GetCodeMapResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
+func (x *GetCodeMapResponse) GetLimitations() []string {
+	if x != nil {
+		return x.Limitations
+	}
+	return nil
+}
+
+func (x *GetCodeMapResponse) GetFiles() []*CodeMapFile {
+	if x != nil {
+		return x.Files
+	}
+	return nil
+}
+
 var File_proto_core_v1_codeintel_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_codeintel_proto_rawDesc = "" +
@@ -1512,14 +2937,173 @@ const file_proto_core_v1_codeintel_proto_rawDesc = "" +
 	"\tprecision\x18\x02 \x01(\tR\tprecision\x12>\n" +
 	"\asymbols\x18\x03 \x03(\v2$.gitslice.core.v1.CodeIntelSymbolHitR\asymbols\x12\x1c\n" +
 	"\ttruncated\x18\x04 \x01(\bR\ttruncated\x12)\n" +
-	"\x10indexes_searched\x18\x05 \x01(\x05R\x0findexesSearched2\x81\x05\n" +
+	"\x10indexes_searched\x18\x05 \x01(\x05R\x0findexesSearched\"\xaf\x02\n" +
+	"\x1dAnalyzeChangesetImpactRequest\x12!\n" +
+	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
+	"\vpatchset_id\x18\x02 \x01(\tR\n" +
+	"patchsetId\x12.\n" +
+	"\x13max_changed_symbols\x18\x03 \x01(\x05R\x11maxChangedSymbols\x129\n" +
+	"\x19max_references_per_symbol\x18\x04 \x01(\x05R\x16maxReferencesPerSymbol\x124\n" +
+	"\x16include_open_conflicts\x18\x05 \x01(\bR\x14includeOpenConflicts\x12)\n" +
+	"\x10include_previews\x18\x06 \x01(\bR\x0fincludePreviews\"\x98\x01\n" +
+	"\x0fImpactReference\x12?\n" +
+	"\blocation\x18\x01 \x01(\v2#.gitslice.core.v1.CodeIntelLocationR\blocation\x12\x1c\n" +
+	"\tprecision\x18\x02 \x01(\tR\tprecision\x12&\n" +
+	"\x0fin_changed_file\x18\x03 \x01(\bR\rinChangedFile\"\x97\a\n" +
+	"\x13ImpactChangedSymbol\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x12\n" +
+	"\x04path\x18\x03 \x01(\tR\x04path\x12\x19\n" +
+	"\bnew_line\x18\x04 \x01(\x05R\anewLine\x12\x19\n" +
+	"\bold_line\x18\x05 \x01(\x05R\aoldLine\x12\x1a\n" +
+	"\breceiver\x18\x06 \x01(\tR\breceiver\x12\x1e\n" +
+	"\n" +
+	"visibility\x18\a \x01(\tR\n" +
+	"visibility\x12\x1f\n" +
+	"\vchange_kind\x18\b \x01(\tR\n" +
+	"changeKind\x12#\n" +
+	"\rold_signature\x18\t \x01(\tR\foldSignature\x12#\n" +
+	"\rnew_signature\x18\n" +
+	" \x01(\tR\fnewSignature\x12\x1f\n" +
+	"\vscip_symbol\x18\v \x01(\tR\n" +
+	"scipSymbol\x12\x1c\n" +
+	"\tprecision\x18\f \x01(\tR\tprecision\x12*\n" +
+	"\x11indexed_commit_id\x18\r \x01(\tR\x0findexedCommitId\x128\n" +
+	"\x18observed_reference_count\x18\x0e \x01(\x05R\x16observedReferenceCount\x128\n" +
+	"\x18external_reference_count\x18\x0f \x01(\x05R\x16externalReferenceCount\x12D\n" +
+	"\x1fin_changed_file_reference_count\x18\x10 \x01(\x05R\x1binChangedFileReferenceCount\x121\n" +
+	"\x14references_truncated\x18\x11 \x01(\bR\x13referencesTruncated\x12A\n" +
+	"\n" +
+	"references\x18\x12 \x03(\v2!.gitslice.core.v1.ImpactReferenceR\n" +
+	"references\x12B\n" +
+	"\x1dobserved_implementation_count\x18\x13 \x01(\x05R\x1bobservedImplementationCount\x12;\n" +
+	"\x19implementations_truncated\x18\x14 \x01(\bR\x18implementationsTruncated\x12K\n" +
+	"\x0fimplementations\x18\x15 \x03(\v2!.gitslice.core.v1.ImpactReferenceR\x0fimplementations\"\xa8\x02\n" +
+	"\x11ImpactFileSummary\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1b\n" +
+	"\tedit_kind\x18\x02 \x01(\tR\beditKind\x12\x1f\n" +
+	"\vimpact_kind\x18\x03 \x01(\tR\n" +
+	"impactKind\x12\x1c\n" +
+	"\tprecision\x18\x04 \x01(\tR\tprecision\x12\x1a\n" +
+	"\blanguage\x18\x05 \x01(\tR\blanguage\x120\n" +
+	"\x14changed_symbol_count\x18\x06 \x01(\x05R\x12changedSymbolCount\x125\n" +
+	"\x17public_api_change_count\x18\a \x01(\x05R\x14publicApiChangeCount\x12\x1e\n" +
+	"\n" +
+	"limitation\x18\b \x01(\tR\n" +
+	"limitation\"\xbd\x01\n" +
+	"\x16ImpactDirectorySummary\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\x128\n" +
+	"\x18external_reference_count\x18\x02 \x01(\x05R\x16externalReferenceCount\x12.\n" +
+	"\x13affected_file_count\x18\x03 \x01(\x05R\x11affectedFileCount\x12%\n" +
+	"\x0esample_symbols\x18\x04 \x03(\tR\rsampleSymbols\"\xbd\x04\n" +
+	"\x16ImpactSemanticConflict\x12\x12\n" +
+	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1a\n" +
+	"\bseverity\x18\x02 \x01(\tR\bseverity\x12%\n" +
+	"\x0eevidence_level\x18\x03 \x01(\tR\revidenceLevel\x12*\n" +
+	"\x11peer_changeset_id\x18\x04 \x01(\tR\x0fpeerChangesetId\x122\n" +
+	"\x15peer_changeset_handle\x18\x05 \x01(\tR\x13peerChangesetHandle\x12(\n" +
+	"\x10peer_patchset_id\x18\x06 \x01(\tR\x0epeerPatchsetId\x120\n" +
+	"\x14peer_changeset_title\x18\a \x01(\tR\x12peerChangesetTitle\x12\x1f\n" +
+	"\vpeer_author\x18\b \x01(\tR\n" +
+	"peerAuthor\x12\x1f\n" +
+	"\vsymbol_name\x18\t \x01(\tR\n" +
+	"symbolName\x12\x1f\n" +
+	"\vscip_symbol\x18\n" +
+	" \x01(\tR\n" +
+	"scipSymbol\x12'\n" +
+	"\x0fdefinition_path\x18\v \x01(\tR\x0edefinitionPath\x12%\n" +
+	"\x0ereference_path\x18\f \x01(\tR\rreferencePath\x12%\n" +
+	"\x0ereference_line\x18\r \x01(\x05R\rreferenceLine\x12\x1c\n" +
+	"\tprecision\x18\x0e \x01(\tR\tprecision\x12\x18\n" +
+	"\asummary\x18\x0f \x01(\tR\asummary\"\xf6\x04\n" +
+	"\x0eImpactCoverage\x12.\n" +
+	"\x13total_changed_files\x18\x01 \x01(\x05R\x11totalChangedFiles\x12.\n" +
+	"\x13analyzed_code_files\x18\x02 \x01(\x05R\x11analyzedCodeFiles\x12#\n" +
+	"\rskipped_files\x18\x03 \x01(\x05R\fskippedFiles\x12#\n" +
+	"\runknown_files\x18\x04 \x01(\x05R\funknownFiles\x12!\n" +
+	"\fconfig_files\x18\x05 \x01(\x05R\vconfigFiles\x12$\n" +
+	"\x0enon_code_files\x18\x06 \x01(\x05R\fnonCodeFiles\x12.\n" +
+	"\x13exact_indexed_files\x18\a \x01(\x05R\x11exactIndexedFiles\x120\n" +
+	"\x14mapped_indexed_files\x18\b \x01(\x05R\x12mappedIndexedFiles\x12'\n" +
+	"\x0fheuristic_files\x18\t \x01(\x05R\x0eheuristicFiles\x12\x1c\n" +
+	"\tprecision\x18\n" +
+	" \x01(\tR\tprecision\x12%\n" +
+	"\x0eanalysis_state\x18\v \x01(\tR\ranalysisState\x12\x1a\n" +
+	"\bindexers\x18\f \x03(\tR\bindexers\x12 \n" +
+	"\vlimitations\x18\r \x03(\tR\vlimitations\x12'\n" +
+	"\x0ffiles_truncated\x18\x0e \x01(\bR\x0efilesTruncated\x12:\n" +
+	"\x19open_changesets_truncated\x18\x0f \x01(\bR\x17openChangesetsTruncated\"\xe2\a\n" +
+	"\x1eAnalyzeChangesetImpactResponse\x12!\n" +
+	"\fchangeset_id\x18\x01 \x01(\tR\vchangesetId\x12\x1f\n" +
+	"\vpatchset_id\x18\x02 \x01(\tR\n" +
+	"patchsetId\x12$\n" +
+	"\x0ebase_commit_id\x18\x03 \x01(\tR\fbaseCommitId\x12 \n" +
+	"\fbase_tree_id\x18\x04 \x01(\tR\n" +
+	"baseTreeId\x12$\n" +
+	"\x0eresult_tree_id\x18\x05 \x01(\tR\fresultTreeId\x12<\n" +
+	"\bcoverage\x18\x06 \x01(\v2 .gitslice.core.v1.ImpactCoverageR\bcoverage\x127\n" +
+	"\x18public_api_changed_files\x18\a \x01(\x05R\x15publicApiChangedFiles\x12:\n" +
+	"\x19implementation_only_files\x18\b \x01(\x05R\x17implementationOnlyFiles\x122\n" +
+	"\x15total_changed_symbols\x18\t \x01(\x05R\x13totalChangedSymbols\x125\n" +
+	"\x17public_api_change_count\x18\n" +
+	" \x01(\x05R\x14publicApiChangeCount\x12@\n" +
+	"\x1cobserved_external_references\x18\v \x01(\x05R\x1aobservedExternalReferences\x12<\n" +
+	"\x1adownstream_directory_count\x18\f \x01(\x05R\x18downstreamDirectoryCount\x129\n" +
+	"\x05files\x18\r \x03(\v2#.gitslice.core.v1.ImpactFileSummaryR\x05files\x12N\n" +
+	"\x0fchanged_symbols\x18\x0e \x03(\v2%.gitslice.core.v1.ImpactChangedSymbolR\x0echangedSymbols\x12_\n" +
+	"\x16downstream_directories\x18\x0f \x03(\v2(.gitslice.core.v1.ImpactDirectorySummaryR\x15downstreamDirectories\x12W\n" +
+	"\x12semantic_conflicts\x18\x10 \x03(\v2(.gitslice.core.v1.ImpactSemanticConflictR\x11semanticConflicts\x12+\n" +
+	"\x11symbols_truncated\x18\x11 \x01(\bR\x10symbolsTruncated\"\xbe\x02\n" +
+	"\x11GetCodeMapRequest\x120\n" +
+	"\x05slice\x18\x01 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x1b\n" +
+	"\tcommit_id\x18\x02 \x01(\tR\bcommitId\x12\x1f\n" +
+	"\vpath_prefix\x18\x03 \x01(\tR\n" +
+	"pathPrefix\x12'\n" +
+	"\x0fskip_signatures\x18\x04 \x01(\bR\x0eskipSignatures\x12!\n" +
+	"\finclude_docs\x18\x05 \x01(\bR\vincludeDocs\x12\x1f\n" +
+	"\vpublic_only\x18\x06 \x01(\bR\n" +
+	"publicOnly\x12\x1b\n" +
+	"\tmax_files\x18\a \x01(\x05R\bmaxFiles\x12/\n" +
+	"\x14max_symbols_per_file\x18\b \x01(\x05R\x11maxSymbolsPerFile\"\xe7\x01\n" +
+	"\rCodeMapSymbol\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x12\n" +
+	"\x04line\x18\x03 \x01(\x05R\x04line\x12\x1a\n" +
+	"\breceiver\x18\x04 \x01(\tR\breceiver\x12\x1e\n" +
+	"\n" +
+	"visibility\x18\x05 \x01(\tR\n" +
+	"visibility\x12\x1c\n" +
+	"\tsignature\x18\x06 \x01(\tR\tsignature\x12\x1f\n" +
+	"\vdoc_summary\x18\a \x01(\tR\n" +
+	"docSummary\x12\x1f\n" +
+	"\vscip_symbol\x18\b \x01(\tR\n" +
+	"scipSymbol\"\xe8\x01\n" +
+	"\vCodeMapFile\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1a\n" +
+	"\blanguage\x18\x02 \x01(\tR\blanguage\x12\x1c\n" +
+	"\tprecision\x18\x03 \x01(\tR\tprecision\x12#\n" +
+	"\rtotal_symbols\x18\x04 \x01(\x05R\ftotalSymbols\x12+\n" +
+	"\x11symbols_truncated\x18\x05 \x01(\bR\x10symbolsTruncated\x129\n" +
+	"\asymbols\x18\x06 \x03(\v2\x1f.gitslice.core.v1.CodeMapSymbolR\asymbols\"\x8c\x02\n" +
+	"\x12GetCodeMapResponse\x12\x1b\n" +
+	"\tcommit_id\x18\x01 \x01(\tR\bcommitId\x12\x1f\n" +
+	"\vpath_prefix\x18\x02 \x01(\tR\n" +
+	"pathPrefix\x12\x1c\n" +
+	"\tprecision\x18\x03 \x01(\tR\tprecision\x12%\n" +
+	"\x0efiles_returned\x18\x04 \x01(\x05R\rfilesReturned\x12\x1c\n" +
+	"\ttruncated\x18\x05 \x01(\bR\ttruncated\x12 \n" +
+	"\vlimitations\x18\x06 \x03(\tR\vlimitations\x123\n" +
+	"\x05files\x18\a \x03(\v2\x1d.gitslice.core.v1.CodeMapFileR\x05files2\xd7\x06\n" +
 	"\x10CodeIntelService\x12g\n" +
 	"\x14UploadCodeIntelIndex\x12-.gitslice.core.v1.UploadCodeIntelIndexRequest\x1a .gitslice.core.v1.CodeIntelIndex\x12u\n" +
 	"\x14ListCodeIntelIndexes\x12-.gitslice.core.v1.ListCodeIntelIndexesRequest\x1a..gitslice.core.v1.ListCodeIntelIndexesResponse\x12^\n" +
 	"\x14DeleteCodeIntelIndex\x12-.gitslice.core.v1.DeleteCodeIntelIndexRequest\x1a\x17.gitslice.core.v1.Empty\x12i\n" +
 	"\x10GetFileCodeIntel\x12).gitslice.core.v1.GetFileCodeIntelRequest\x1a*.gitslice.core.v1.GetFileCodeIntelResponse\x12`\n" +
 	"\rResolveSymbol\x12&.gitslice.core.v1.ResolveSymbolRequest\x1a'.gitslice.core.v1.ResolveSymbolResponse\x12`\n" +
-	"\rSearchSymbols\x12&.gitslice.core.v1.SearchSymbolsRequest\x1a'.gitslice.core.v1.SearchSymbolsResponseB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
+	"\rSearchSymbols\x12&.gitslice.core.v1.SearchSymbolsRequest\x1a'.gitslice.core.v1.SearchSymbolsResponse\x12{\n" +
+	"\x16AnalyzeChangesetImpact\x12/.gitslice.core.v1.AnalyzeChangesetImpactRequest\x1a0.gitslice.core.v1.AnalyzeChangesetImpactResponse\x12W\n" +
+	"\n" +
+	"GetCodeMap\x12#.gitslice.core.v1.GetCodeMapRequest\x1a$.gitslice.core.v1.GetCodeMapResponseB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
 
 var (
 	file_proto_core_v1_codeintel_proto_rawDescOnce sync.Once
@@ -1533,55 +3117,82 @@ func file_proto_core_v1_codeintel_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_codeintel_proto_rawDescData
 }
 
-var file_proto_core_v1_codeintel_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_proto_core_v1_codeintel_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
 var file_proto_core_v1_codeintel_proto_goTypes = []any{
-	(*CodeIntelIndex)(nil),               // 0: gitslice.core.v1.CodeIntelIndex
-	(*UploadCodeIntelIndexRequest)(nil),  // 1: gitslice.core.v1.UploadCodeIntelIndexRequest
-	(*ListCodeIntelIndexesRequest)(nil),  // 2: gitslice.core.v1.ListCodeIntelIndexesRequest
-	(*ListCodeIntelIndexesResponse)(nil), // 3: gitslice.core.v1.ListCodeIntelIndexesResponse
-	(*DeleteCodeIntelIndexRequest)(nil),  // 4: gitslice.core.v1.DeleteCodeIntelIndexRequest
-	(*CodeIntelOccurrence)(nil),          // 5: gitslice.core.v1.CodeIntelOccurrence
-	(*GetFileCodeIntelRequest)(nil),      // 6: gitslice.core.v1.GetFileCodeIntelRequest
-	(*GetFileCodeIntelResponse)(nil),     // 7: gitslice.core.v1.GetFileCodeIntelResponse
-	(*CodeIntelLocation)(nil),            // 8: gitslice.core.v1.CodeIntelLocation
-	(*ResolveSymbolRequest)(nil),         // 9: gitslice.core.v1.ResolveSymbolRequest
-	(*ResolveSymbolResponse)(nil),        // 10: gitslice.core.v1.ResolveSymbolResponse
-	(*SearchSymbolsRequest)(nil),         // 11: gitslice.core.v1.SearchSymbolsRequest
-	(*CodeIntelSymbolHit)(nil),           // 12: gitslice.core.v1.CodeIntelSymbolHit
-	(*SearchSymbolsResponse)(nil),        // 13: gitslice.core.v1.SearchSymbolsResponse
-	(*SliceRef)(nil),                     // 14: gitslice.core.v1.SliceRef
-	(*Empty)(nil),                        // 15: gitslice.core.v1.Empty
+	(*CodeIntelIndex)(nil),                 // 0: gitslice.core.v1.CodeIntelIndex
+	(*UploadCodeIntelIndexRequest)(nil),    // 1: gitslice.core.v1.UploadCodeIntelIndexRequest
+	(*ListCodeIntelIndexesRequest)(nil),    // 2: gitslice.core.v1.ListCodeIntelIndexesRequest
+	(*ListCodeIntelIndexesResponse)(nil),   // 3: gitslice.core.v1.ListCodeIntelIndexesResponse
+	(*DeleteCodeIntelIndexRequest)(nil),    // 4: gitslice.core.v1.DeleteCodeIntelIndexRequest
+	(*CodeIntelOccurrence)(nil),            // 5: gitslice.core.v1.CodeIntelOccurrence
+	(*GetFileCodeIntelRequest)(nil),        // 6: gitslice.core.v1.GetFileCodeIntelRequest
+	(*GetFileCodeIntelResponse)(nil),       // 7: gitslice.core.v1.GetFileCodeIntelResponse
+	(*CodeIntelLocation)(nil),              // 8: gitslice.core.v1.CodeIntelLocation
+	(*ResolveSymbolRequest)(nil),           // 9: gitslice.core.v1.ResolveSymbolRequest
+	(*ResolveSymbolResponse)(nil),          // 10: gitslice.core.v1.ResolveSymbolResponse
+	(*SearchSymbolsRequest)(nil),           // 11: gitslice.core.v1.SearchSymbolsRequest
+	(*CodeIntelSymbolHit)(nil),             // 12: gitslice.core.v1.CodeIntelSymbolHit
+	(*SearchSymbolsResponse)(nil),          // 13: gitslice.core.v1.SearchSymbolsResponse
+	(*AnalyzeChangesetImpactRequest)(nil),  // 14: gitslice.core.v1.AnalyzeChangesetImpactRequest
+	(*ImpactReference)(nil),                // 15: gitslice.core.v1.ImpactReference
+	(*ImpactChangedSymbol)(nil),            // 16: gitslice.core.v1.ImpactChangedSymbol
+	(*ImpactFileSummary)(nil),              // 17: gitslice.core.v1.ImpactFileSummary
+	(*ImpactDirectorySummary)(nil),         // 18: gitslice.core.v1.ImpactDirectorySummary
+	(*ImpactSemanticConflict)(nil),         // 19: gitslice.core.v1.ImpactSemanticConflict
+	(*ImpactCoverage)(nil),                 // 20: gitslice.core.v1.ImpactCoverage
+	(*AnalyzeChangesetImpactResponse)(nil), // 21: gitslice.core.v1.AnalyzeChangesetImpactResponse
+	(*GetCodeMapRequest)(nil),              // 22: gitslice.core.v1.GetCodeMapRequest
+	(*CodeMapSymbol)(nil),                  // 23: gitslice.core.v1.CodeMapSymbol
+	(*CodeMapFile)(nil),                    // 24: gitslice.core.v1.CodeMapFile
+	(*GetCodeMapResponse)(nil),             // 25: gitslice.core.v1.GetCodeMapResponse
+	(*SliceRef)(nil),                       // 26: gitslice.core.v1.SliceRef
+	(*Empty)(nil),                          // 27: gitslice.core.v1.Empty
 }
 var file_proto_core_v1_codeintel_proto_depIdxs = []int32{
-	14, // 0: gitslice.core.v1.CodeIntelIndex.slice:type_name -> gitslice.core.v1.SliceRef
-	14, // 1: gitslice.core.v1.UploadCodeIntelIndexRequest.slice:type_name -> gitslice.core.v1.SliceRef
-	14, // 2: gitslice.core.v1.ListCodeIntelIndexesRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	26, // 0: gitslice.core.v1.CodeIntelIndex.slice:type_name -> gitslice.core.v1.SliceRef
+	26, // 1: gitslice.core.v1.UploadCodeIntelIndexRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	26, // 2: gitslice.core.v1.ListCodeIntelIndexesRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	0,  // 3: gitslice.core.v1.ListCodeIntelIndexesResponse.indexes:type_name -> gitslice.core.v1.CodeIntelIndex
-	14, // 4: gitslice.core.v1.GetFileCodeIntelRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	26, // 4: gitslice.core.v1.GetFileCodeIntelRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	5,  // 5: gitslice.core.v1.GetFileCodeIntelResponse.occurrences:type_name -> gitslice.core.v1.CodeIntelOccurrence
-	14, // 6: gitslice.core.v1.ResolveSymbolRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	26, // 6: gitslice.core.v1.ResolveSymbolRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	8,  // 7: gitslice.core.v1.ResolveSymbolResponse.definitions:type_name -> gitslice.core.v1.CodeIntelLocation
 	8,  // 8: gitslice.core.v1.ResolveSymbolResponse.implementations:type_name -> gitslice.core.v1.CodeIntelLocation
 	8,  // 9: gitslice.core.v1.ResolveSymbolResponse.references:type_name -> gitslice.core.v1.CodeIntelLocation
-	14, // 10: gitslice.core.v1.SearchSymbolsRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	26, // 10: gitslice.core.v1.SearchSymbolsRequest.slice:type_name -> gitslice.core.v1.SliceRef
 	12, // 11: gitslice.core.v1.SearchSymbolsResponse.symbols:type_name -> gitslice.core.v1.CodeIntelSymbolHit
-	1,  // 12: gitslice.core.v1.CodeIntelService.UploadCodeIntelIndex:input_type -> gitslice.core.v1.UploadCodeIntelIndexRequest
-	2,  // 13: gitslice.core.v1.CodeIntelService.ListCodeIntelIndexes:input_type -> gitslice.core.v1.ListCodeIntelIndexesRequest
-	4,  // 14: gitslice.core.v1.CodeIntelService.DeleteCodeIntelIndex:input_type -> gitslice.core.v1.DeleteCodeIntelIndexRequest
-	6,  // 15: gitslice.core.v1.CodeIntelService.GetFileCodeIntel:input_type -> gitslice.core.v1.GetFileCodeIntelRequest
-	9,  // 16: gitslice.core.v1.CodeIntelService.ResolveSymbol:input_type -> gitslice.core.v1.ResolveSymbolRequest
-	11, // 17: gitslice.core.v1.CodeIntelService.SearchSymbols:input_type -> gitslice.core.v1.SearchSymbolsRequest
-	0,  // 18: gitslice.core.v1.CodeIntelService.UploadCodeIntelIndex:output_type -> gitslice.core.v1.CodeIntelIndex
-	3,  // 19: gitslice.core.v1.CodeIntelService.ListCodeIntelIndexes:output_type -> gitslice.core.v1.ListCodeIntelIndexesResponse
-	15, // 20: gitslice.core.v1.CodeIntelService.DeleteCodeIntelIndex:output_type -> gitslice.core.v1.Empty
-	7,  // 21: gitslice.core.v1.CodeIntelService.GetFileCodeIntel:output_type -> gitslice.core.v1.GetFileCodeIntelResponse
-	10, // 22: gitslice.core.v1.CodeIntelService.ResolveSymbol:output_type -> gitslice.core.v1.ResolveSymbolResponse
-	13, // 23: gitslice.core.v1.CodeIntelService.SearchSymbols:output_type -> gitslice.core.v1.SearchSymbolsResponse
-	18, // [18:24] is the sub-list for method output_type
-	12, // [12:18] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	8,  // 12: gitslice.core.v1.ImpactReference.location:type_name -> gitslice.core.v1.CodeIntelLocation
+	15, // 13: gitslice.core.v1.ImpactChangedSymbol.references:type_name -> gitslice.core.v1.ImpactReference
+	15, // 14: gitslice.core.v1.ImpactChangedSymbol.implementations:type_name -> gitslice.core.v1.ImpactReference
+	20, // 15: gitslice.core.v1.AnalyzeChangesetImpactResponse.coverage:type_name -> gitslice.core.v1.ImpactCoverage
+	17, // 16: gitslice.core.v1.AnalyzeChangesetImpactResponse.files:type_name -> gitslice.core.v1.ImpactFileSummary
+	16, // 17: gitslice.core.v1.AnalyzeChangesetImpactResponse.changed_symbols:type_name -> gitslice.core.v1.ImpactChangedSymbol
+	18, // 18: gitslice.core.v1.AnalyzeChangesetImpactResponse.downstream_directories:type_name -> gitslice.core.v1.ImpactDirectorySummary
+	19, // 19: gitslice.core.v1.AnalyzeChangesetImpactResponse.semantic_conflicts:type_name -> gitslice.core.v1.ImpactSemanticConflict
+	26, // 20: gitslice.core.v1.GetCodeMapRequest.slice:type_name -> gitslice.core.v1.SliceRef
+	23, // 21: gitslice.core.v1.CodeMapFile.symbols:type_name -> gitslice.core.v1.CodeMapSymbol
+	24, // 22: gitslice.core.v1.GetCodeMapResponse.files:type_name -> gitslice.core.v1.CodeMapFile
+	1,  // 23: gitslice.core.v1.CodeIntelService.UploadCodeIntelIndex:input_type -> gitslice.core.v1.UploadCodeIntelIndexRequest
+	2,  // 24: gitslice.core.v1.CodeIntelService.ListCodeIntelIndexes:input_type -> gitslice.core.v1.ListCodeIntelIndexesRequest
+	4,  // 25: gitslice.core.v1.CodeIntelService.DeleteCodeIntelIndex:input_type -> gitslice.core.v1.DeleteCodeIntelIndexRequest
+	6,  // 26: gitslice.core.v1.CodeIntelService.GetFileCodeIntel:input_type -> gitslice.core.v1.GetFileCodeIntelRequest
+	9,  // 27: gitslice.core.v1.CodeIntelService.ResolveSymbol:input_type -> gitslice.core.v1.ResolveSymbolRequest
+	11, // 28: gitslice.core.v1.CodeIntelService.SearchSymbols:input_type -> gitslice.core.v1.SearchSymbolsRequest
+	14, // 29: gitslice.core.v1.CodeIntelService.AnalyzeChangesetImpact:input_type -> gitslice.core.v1.AnalyzeChangesetImpactRequest
+	22, // 30: gitslice.core.v1.CodeIntelService.GetCodeMap:input_type -> gitslice.core.v1.GetCodeMapRequest
+	0,  // 31: gitslice.core.v1.CodeIntelService.UploadCodeIntelIndex:output_type -> gitslice.core.v1.CodeIntelIndex
+	3,  // 32: gitslice.core.v1.CodeIntelService.ListCodeIntelIndexes:output_type -> gitslice.core.v1.ListCodeIntelIndexesResponse
+	27, // 33: gitslice.core.v1.CodeIntelService.DeleteCodeIntelIndex:output_type -> gitslice.core.v1.Empty
+	7,  // 34: gitslice.core.v1.CodeIntelService.GetFileCodeIntel:output_type -> gitslice.core.v1.GetFileCodeIntelResponse
+	10, // 35: gitslice.core.v1.CodeIntelService.ResolveSymbol:output_type -> gitslice.core.v1.ResolveSymbolResponse
+	13, // 36: gitslice.core.v1.CodeIntelService.SearchSymbols:output_type -> gitslice.core.v1.SearchSymbolsResponse
+	21, // 37: gitslice.core.v1.CodeIntelService.AnalyzeChangesetImpact:output_type -> gitslice.core.v1.AnalyzeChangesetImpactResponse
+	25, // 38: gitslice.core.v1.CodeIntelService.GetCodeMap:output_type -> gitslice.core.v1.GetCodeMapResponse
+	31, // [31:39] is the sub-list for method output_type
+	23, // [23:31] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_codeintel_proto_init() }
@@ -1596,7 +3207,7 @@ func file_proto_core_v1_codeintel_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_codeintel_proto_rawDesc), len(file_proto_core_v1_codeintel_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   26,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

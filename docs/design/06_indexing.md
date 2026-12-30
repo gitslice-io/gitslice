@@ -405,6 +405,41 @@ Queries resolve across three unified precision tiers:
      in `server/service/codeintel/overlay.go`) so newly added or edited draft
      symbols resolve immediately without a full tree scan.
 
+4. **Language-Agnostic Semantic Changeset Impact & Signature Code Maps:**
+   - **Multi-Language Declaration Extraction & Delta Classification
+     (`codeintel/declaration.go`, `declaration_go.go`, `declaration_generic.go`,
+     `declaration_delta.go`, `impact.go`):** Extracts declarations with exact
+     identifier ranges (`NameRange`), declaration spans (`DeclRange`), 4-level
+     visibility (`public`, `restricted`, `private`, `unknown`), untruncated
+     normalized `SignatureHash` and `BodyHash` fingerprints, and optional
+     1-line doc summaries across Go (`go/ast`), TypeScript/JavaScript, Python,
+     Rust, Java, C#, Kotlin, Swift, C/C++, and Protobuf. Overload-safe grouped
+     matching classifies each declaration as `added`, `deleted`,
+     `signature_changed`, or `implementation_changed`, and distinguishes explicit
+     source read states (`FileStatePresent`, `FileStateAbsent`,
+     `FileStateOversized`, `FileStateBinary`, `FileStateUnavailable`) so
+     oversized or unreadable files never fabricate additions or deletions.
+   - **Semantic Changeset Impact (`CodeIntelService.AnalyzeChangesetImpact`,
+     `server/service/codeintel/impact.go`, `impact_target.go`,
+     `impact_peers.go`):** Resolves strict changeset/patchset snapshot trees
+     under per-request authorization (no cross-user assembled response cache),
+     matches changed base declarations unambiguously against same-slice exact or
+     verified-ancestor SCIP shards by identifier span (with bounded `searchshard`
+     fallback for unindexed files), filters all references and implementations
+     through slice path boundaries before counting or directory rollup, reports
+     explicit `analysis_state` (`complete`, `partial`, `unavailable`) and
+     `limitations`, and optionally (`include_open_conflicts`, authenticated only)
+     intersects peer open-draft affected paths in the same authoring slice
+     against authorized referencing files to surface advisory disjoint-file
+     cross-agent overlaps.
+   - **Directory Signature Code Map (`CodeIntelService.GetCodeMap`,
+     `server/service/codeintel/codemap.go`):** Derives authorized slice roots
+     before tree traversal, walks files with early-terminated `WalkTreeAtTree`
+     and strict byte/entry budgets, extracts declaration outlines with optional
+     signatures, doc summaries, and `public_only` filtering, and enriches
+     matched symbols with exact-commit same-slice SCIP identities without
+     triggering full-index catalog reconstruction.
+
 ## 4. Query Patterns
 
 ### 4.1 Path History & Move-Following History
