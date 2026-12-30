@@ -146,11 +146,17 @@ checks:
     runs_on: pool
     container:
       image: alpine
-    secrets: [SHARED_TOKEN, ACCOUNT_TOKEN, DEPLOY_TOKEN]
+    secrets: [ACCOUNT_TOKEN, DEPLOY_TOKEN]
     run: "echo secret"
     env:
       CI_TOKEN: declared
       PLAIN_ENV: plain
+  child-secret-denied:
+    runs_on: pool
+    container:
+      image: alpine
+    secrets: [SHARED_TOKEN]
+    run: "echo should-not-run"
 `)
 
 	runnerCtx, cancelRunner := context.WithTimeout(ctx, 20*time.Second)
@@ -225,6 +231,34 @@ checks:
 	sort.Strings(nestedSecretEnv)
 	if got := strings.Join(nestedSecretEnv, ","); got != "ACCOUNT_TOKEN,CI_TOKEN,DEPLOY_TOKEN,SHARED_TOKEN" {
 		t.Fatalf("nested SecretEnv = %q, want the secret names only", got)
+	}
+
+	// A root check at /acme that declares SHARED_TOKEN (scoped only to subfolders)
+	// must fail closed pre-launch rather than launching without the secret.
+	waitDeniedDeadline := time.Now().Add(10 * time.Second)
+	var deniedRun *corev1.WorkflowRun
+	for time.Now().Before(waitDeniedDeadline) {
+		listed, lerr := workflows.ListRuns(ctx, &corev1.ListRunsRequest{
+			Account:     "acme",
+			ChangesetId: changesetID,
+			PatchsetId:  patchsetID,
+			WorkflowId:  "child-secret-denied",
+		})
+		if lerr == nil && len(listed.GetRuns()) > 0 && listed.GetRuns()[0].GetPhase() == "completed" {
+			deniedRun = listed.GetRuns()[0]
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if deniedRun == nil {
+		t.Fatalf("timed out waiting for child-secret-denied to fail closed pre-launch")
+	}
+	if deniedRun.GetConclusion() != "infra_error" || deniedRun.GetReason() != "config_error" {
+		t.Fatalf("child-secret-denied run = (conclusion=%q reason=%q err=%q), want infra_error/config_error",
+			deniedRun.GetConclusion(), deniedRun.GetReason(), deniedRun.GetError())
+	}
+	if !strings.Contains(deniedRun.GetError(), "SHARED_TOKEN") || !strings.Contains(deniedRun.GetError(), "/acme") {
+		t.Fatalf("child-secret-denied error = %q, want SHARED_TOKEN and /acme", deniedRun.GetError())
 	}
 
 	if err := stream.Send(&corev1.RunnerMessage{Payload: &corev1.RunnerMessage_RunUpdate{RunUpdate: &corev1.WorkflowRunUpdate{

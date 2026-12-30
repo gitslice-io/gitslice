@@ -515,6 +515,15 @@ checks:
 `
 	mem, h, dispatcher, conn, baseCommit := setupLocalContainerCIEnv(t, cfgYAML, dockerfile)
 	ctx := context.Background()
+	alice := authctx.WithSubjectID(ctx, "user_alice")
+	if _, err := h.Secret.CreateSecret(alice, &corev1.CreateSecretRequest{
+		Account: "acme",
+		Name:    "API_TOKEN",
+		Value:   "test-api-token",
+		Scope:   &corev1.SecretScope{Paths: []string{"/acme/payment"}},
+	}); err != nil {
+		t.Fatalf("CreateSecret(API_TOKEN): %v", err)
+	}
 	dana := authctx.WithSubjectID(ctx, "user_dana")
 
 	fastDigest := headContainerDigestForCheck(t, ctx, mem, baseCommit, "acme", "/acme/payment", "payment/fast")

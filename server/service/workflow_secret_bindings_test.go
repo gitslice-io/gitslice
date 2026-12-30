@@ -2,14 +2,19 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"gitslice.io/gitslice/contracts/workflowspec"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/storage"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // TestWorkflowSecretBindingsInjectsAliasedSecretAndMasks verifies that map-form
@@ -190,5 +195,176 @@ uses: //acme/payment/templates/github-actions-ci
 	})
 	if err != nil || len(checksResp.GetChecks()) != 1 || checksResp.GetChecks()[0].GetStatus() != "passed" {
 		t.Fatalf("ListChecks after FinishRun(success) = (%+v, %v), want payment/github-ci=passed", checksResp.GetChecks(), err)
+	}
+}
+
+type failingSecretSliceStore struct {
+	storage.SliceStore
+	err error
+}
+
+func (s *failingSecretSliceStore) SecretValuesAt(context.Context, string) (map[string]string, error) {
+	return nil, s.err
+}
+
+func TestWorkflowMissingDeclaredSecretsFailClosedPreLaunch(t *testing.T) {
+	dispatchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer dispatchSrv.Close()
+
+	mem, handlers, engine, aliceCtx := setupWorkflowV2TestEnv(t, dispatchSrv.URL, "secret-fail-closed-key")
+	mem.AddAccountRole("user_alice", "acme", "owner")
+
+	baseCommit := commitFilesToMain(t, aliceCtx, handlers, map[string]string{
+		"/acme/payment/.gitslice/workflows/runner-seo.yaml": `version: 2
+on: [manual]
+secrets: [GSC_SERVICE_ACCOUNT_JSON]
+runs_on:
+  labels: [ci]
+bash:
+  container:
+    image: alpine
+  checkout: none
+  run: "echo should-not-run"
+`,
+		"/acme/payment/.gitslice/workflows/hosted-seo.yaml": `version: 2
+on: [manual]
+secrets: [GSC_SERVICE_ACCOUNT_JSON]
+runs_on: hosted
+worker:
+  entry: index.js
+`,
+		"/acme/payment/.gitslice/index.js": "export default { async onEvent() {} };\n",
+	})
+	projectWorkflowsAtHead(t, aliceCtx, mem, engine, baseCommit)
+
+	// 1. Runner dispatch: missing declared secret fails closed pre-launch (infra_error/config_error)
+	//    without sending an assignment to the runner.
+	runner, err := mem.Runners.RegisterRunner(aliceCtx, storage.RunnerInput{
+		SubjectID: optionalSubject(aliceCtx), Account: "acme", Name: "seo-runner", Runtime: workflowRunnerRuntime, Version: "0.5.0",
+	})
+	if err != nil {
+		t.Fatalf("RegisterRunner: %v", err)
+	}
+	if _, err := handlers.Runner.SetRunnerLabels(aliceCtx, &corev1.SetRunnerLabelsRequest{
+		RunnerId: runner.GetId(), Labels: []string{"ci"},
+	}); err != nil {
+		t.Fatalf("SetRunnerLabels: %v", err)
+	}
+	trigRunner, err := handlers.Workflow.TriggerWorkflow(aliceCtx, &corev1.TriggerWorkflowRequest{
+		Account: "acme", WorkflowId: "payment/runner-seo",
+	})
+	if err != nil || trigRunner.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow(runner-seo): (%+v, %v)", trigRunner, err)
+	}
+	runnerRunID := trigRunner.GetRun().GetId()
+
+	conn := handlers.Runner.hub.RegisterDaemon(runner.GetId(), "inst-seo", 2)
+	defer handlers.Runner.hub.UnregisterDaemon(conn)
+	handlers.Runner.dispatchQueuedForRunner(aliceCtx, runner.GetId(), conn)
+
+	select {
+	case msg := <-conn.Send:
+		t.Fatalf("runner unexpectedly received assignment despite missing declared secret: %+v", msg)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	gotRunnerRun, err := mem.Workflows.GetRun(aliceCtx, runnerRunID)
+	if err != nil {
+		t.Fatalf("GetRun(runner-seo): %v", err)
+	}
+	if gotRunnerRun.Phase != "completed" || gotRunnerRun.Conclusion != "infra_error" || gotRunnerRun.Reason != "config_error" {
+		t.Fatalf("runner run = (phase=%q conclusion=%q reason=%q err=%q), want completed/infra_error/config_error",
+			gotRunnerRun.Phase, gotRunnerRun.Conclusion, gotRunnerRun.Reason, gotRunnerRun.ErrorMessage)
+	}
+	if !strings.Contains(gotRunnerRun.ErrorMessage, "GSC_SERVICE_ACCOUNT_JSON") || !strings.Contains(gotRunnerRun.ErrorMessage, "/acme/payment") {
+		t.Fatalf("runner run error = %q, want secret name and folder", gotRunnerRun.ErrorMessage)
+	}
+
+	// 2. Hosted StartRun: missing declared secret fails closed pre-launch (infra_error/config_error)
+	//    and returns FailedPrecondition naming the missing secret and folder.
+	trigHosted, err := handlers.Workflow.TriggerWorkflow(aliceCtx, &corev1.TriggerWorkflowRequest{
+		Account: "acme", WorkflowId: "payment/hosted-seo",
+	})
+	if err != nil || trigHosted.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow(hosted-seo): (%+v, %v)", trigHosted, err)
+	}
+	hostedRunID := trigHosted.GetRun().GetId()
+
+	if _, err := handlers.WorkflowRun.StartRun(context.Background(), &corev1.StartWorkflowRunRequest{
+		RunId:         hostedRunID,
+		DispatcherKey: "secret-fail-closed-key",
+	}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("StartRun with missing secret err = %v, want FailedPrecondition", err)
+	} else if !strings.Contains(err.Error(), "GSC_SERVICE_ACCOUNT_JSON") || !strings.Contains(err.Error(), "/acme/payment") {
+		t.Fatalf("StartRun error = %q, want secret name and folder", err.Error())
+	}
+
+	gotHostedRun, err := mem.Workflows.GetRun(aliceCtx, hostedRunID)
+	if err != nil {
+		t.Fatalf("GetRun(hosted-seo): %v", err)
+	}
+	if gotHostedRun.Phase != "completed" || gotHostedRun.Conclusion != "infra_error" || gotHostedRun.Reason != "config_error" {
+		t.Fatalf("hosted run = (phase=%q conclusion=%q reason=%q err=%q), want completed/infra_error/config_error",
+			gotHostedRun.Phase, gotHostedRun.Conclusion, gotHostedRun.Reason, gotHostedRun.ErrorMessage)
+	}
+	if !strings.Contains(gotHostedRun.ErrorMessage, "GSC_SERVICE_ACCOUNT_JSON") || !strings.Contains(gotHostedRun.ErrorMessage, "/acme/payment") {
+		t.Fatalf("hosted run error = %q, want secret name and folder", gotHostedRun.ErrorMessage)
+	}
+
+	// 3. SecretValuesAt errors when canInjectRunSecrets is true must also fail closed on both paths.
+	origRunnerSlices := handlers.Runner.Slices
+	origWorkflowRunSlices := handlers.WorkflowRun.Slices
+	failingSlices := &failingSecretSliceStore{SliceStore: mem.Slices, err: errors.New("kms decrypt unavailable")}
+	handlers.Runner.Slices = failingSlices
+	handlers.WorkflowRun.Slices = failingSlices
+	defer func() {
+		handlers.Runner.Slices = origRunnerSlices
+		handlers.WorkflowRun.Slices = origWorkflowRunSlices
+	}()
+
+	invRunner, err := mem.Workflows.GetInvocation(aliceCtx, gotRunnerRun.InvocationID)
+	if err != nil {
+		t.Fatalf("GetInvocation(runner-seo): %v", err)
+	}
+	seoWF := workflowspec.CompiledWorkflow{
+		Account: "acme",
+		Folder:  "/acme/payment",
+		ID:      "payment/runner-seo",
+		Secrets: []string{"GSC_SERVICE_ACCOUNT_JSON"},
+		Egress:  workflowspec.EgressHTTPGate,
+	}
+	if _, err := handlers.Runner.buildRunnerAssignment(aliceCtx, nil, gotRunnerRun, invRunner, seoWF, storage.WorkflowLeaseRecord{LeaseID: "wls_err"}, "tok_err"); err == nil {
+		t.Fatalf("buildRunnerAssignment succeeded despite SecretValuesAt error")
+	} else if !strings.Contains(err.Error(), "kms decrypt unavailable") || !strings.Contains(err.Error(), "/acme/payment") {
+		t.Fatalf("buildRunnerAssignment error = %q, want store error and folder", err.Error())
+	}
+
+	trigHostedErr, err := handlers.Workflow.TriggerWorkflow(aliceCtx, &corev1.TriggerWorkflowRequest{
+		Account: "acme", WorkflowId: "payment/hosted-seo",
+	})
+	if err != nil || trigHostedErr.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow(hosted-seo #2): (%+v, %v)", trigHostedErr, err)
+	}
+	if _, err := handlers.WorkflowRun.StartRun(context.Background(), &corev1.StartWorkflowRunRequest{
+		RunId:         trigHostedErr.GetRun().GetId(),
+		DispatcherKey: "secret-fail-closed-key",
+	}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("StartRun with SecretValuesAt error = %v, want FailedPrecondition", err)
+	} else if !strings.Contains(err.Error(), "kms decrypt unavailable") || !strings.Contains(err.Error(), "/acme/payment") {
+		t.Fatalf("StartRun store error = %q, want store error and folder", err.Error())
+	}
+
+	// 4. Secretless runs (canInjectRunSecrets == false, e.g. untrusted or preview) must still launch
+	//    with empty secrets even when declared secrets are missing or SecretValuesAt would error.
+	untrustedInv := invRunner
+	untrustedInv.TrustLevel = "untrusted"
+	assignSecretless, err := handlers.Runner.buildRunnerAssignment(aliceCtx, nil, gotRunnerRun, untrustedInv, seoWF, storage.WorkflowLeaseRecord{LeaseID: "wls_untrusted"}, "tok_untrusted")
+	if err != nil {
+		t.Fatalf("untrusted buildRunnerAssignment should preserve secretless run, got err: %v", err)
+	}
+	if _, ok := assignSecretless.GetEnv()["GSC_SERVICE_ACCOUNT_JSON"]; ok || len(assignSecretless.GetSecretEnv()) != 0 {
+		t.Fatalf("untrusted assignment unexpectedly injected secrets: env=%v secretEnv=%v", assignSecretless.GetEnv(), assignSecretless.GetSecretEnv())
 	}
 }

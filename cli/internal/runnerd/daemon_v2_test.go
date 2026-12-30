@@ -424,3 +424,84 @@ func TestResolveRunLogicalWorkDirAccountRelativeAndTraversalGuards(t *testing.T)
 		t.Fatal("expected symlink escape working_dir to be rejected")
 	}
 }
+
+func TestDaemonChecksSuccessEmitsEmptySummary(t *testing.T) {
+	sq := newTestAgentSendQueue(32)
+	d := newTestCheckDaemon(t)
+	d.Host.ServerAddr = "127.0.0.1:50051"
+	d.BaseCtx = context.Background()
+	d.SendQueue = sq
+
+	var nextResult checkexec.Result
+	d.RunExecHook = func(_ context.Context, _ string, _ workflowspec.ExecSpec) (checkexec.Result, error) {
+		return nextResult, nil
+	}
+	d.AgentHarnesses = []string{"agy"}
+	d.AgentSandbox = AgentSandboxHost
+	d.AgentJobRunner = func(_ context.Context, _ AgentExecOptions) AgentExecResult {
+		return AgentExecResult{ExitCode: 0}
+	}
+
+	lastFinalUpdate := func(runID string) *corev1.WorkflowRunUpdate {
+		t.Helper()
+		updates := collectCheckRunUpdates(sq.Ch, runID)
+		if len(updates) == 0 {
+			t.Fatalf("no WorkflowRunUpdate emitted for %s", runID)
+		}
+		last := updates[len(updates)-1]
+		if !last.GetFinal() {
+			t.Fatalf("last update for %s is not final: %+v", runID, last)
+		}
+		return last
+	}
+
+	// 1. Passing bash check where checkexec reports Summary="exit 0" must emit empty summary.
+	nextResult = checkexec.Result{Status: "passed", ExitCode: 0, Summary: "exit 0"}
+	d.HandleAssignRuns(&corev1.AssignRuns{
+		Runs: []*corev1.WorkflowRunAssignment{{
+			RunId:          "wrun_pass_summary",
+			ExecutionEpoch: 1,
+			WorkflowId:     "src/vet",
+			Account:        "acme",
+			Checkout:       "none",
+			Command:        "true",
+		}},
+	})
+	passUpd := lastFinalUpdate("wrun_pass_summary")
+	if passUpd.GetConclusion() != "success" || passUpd.GetSummary() != "" {
+		t.Fatalf("passing bash final update = (conclusion=%q summary=%q), want (success, \"\")", passUpd.GetConclusion(), passUpd.GetSummary())
+	}
+
+	// 2. Passing agent run must also emit empty summary (not "exit 0").
+	d.HandleAssignRuns(&corev1.AssignRuns{
+		Runs: []*corev1.WorkflowRunAssignment{{
+			RunId:          "wrun_agent_pass_summary",
+			ExecutionEpoch: 1,
+			WorkflowId:     "review-agent",
+			Account:        "acme",
+			Action:         "agent",
+			Agent:          &corev1.RunnerAgentAssignment{Harness: "agy", Prompt: "ok"},
+		}},
+	})
+	agentPassUpd := lastFinalUpdate("wrun_agent_pass_summary")
+	if agentPassUpd.GetConclusion() != "success" || agentPassUpd.GetSummary() != "" {
+		t.Fatalf("passing agent final update = (conclusion=%q summary=%q), want (success, \"\")", agentPassUpd.GetConclusion(), agentPassUpd.GetSummary())
+	}
+
+	// 3. Failing bash check must still emit its failure summary.
+	nextResult = checkexec.Result{Status: "failed", ExitCode: 1, Summary: "exit 1: vet failed"}
+	d.HandleAssignRuns(&corev1.AssignRuns{
+		Runs: []*corev1.WorkflowRunAssignment{{
+			RunId:          "wrun_fail_summary",
+			ExecutionEpoch: 1,
+			WorkflowId:     "src/vet",
+			Account:        "acme",
+			Checkout:       "none",
+			Command:        "false",
+		}},
+	})
+	failUpd := lastFinalUpdate("wrun_fail_summary")
+	if failUpd.GetConclusion() != "failure" || failUpd.GetSummary() != "exit 1: vet failed" {
+		t.Fatalf("failing bash final update = (conclusion=%q summary=%q), want (failure, %q)", failUpd.GetConclusion(), failUpd.GetSummary(), "exit 1: vet failed")
+	}
+}

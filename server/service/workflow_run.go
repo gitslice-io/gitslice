@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path"
@@ -246,9 +247,19 @@ func (s *WorkflowRunService) buildStartRunResponse(ctx context.Context, run stor
 
 	// Resolve folder secrets (withholding for untrusted or preview runs unless explicitly allowed).
 	secretsMap := map[string]string{}
-	if canInjectRunSecrets(ctx, s.Workflows, inv, run) && (len(wf.Secrets) > 0 || len(wf.SecretBindings) > 0) && s.Slices != nil {
-		if allVals, serr := s.Slices.SecretValuesAt(ctx, run.Folder); serr == nil {
-			secretsMap, _ = resolveWorkflowSecrets(wf, allVals)
+	if canInjectRunSecrets(ctx, s.Workflows, inv, run) && (len(wf.Secrets) > 0 || len(wf.SecretBindings) > 0) {
+		var serr error
+		secretsMap, _, serr = resolveAuthorizedRunSecrets(ctx, s.Slices, wf, run.Folder)
+		if serr != nil {
+			errMsg := serr.Error()
+			_ = s.Workflows.SetRunFailureDetails(ctx, run.ID, run.ExecutionEpoch, errMsg, 0, "")
+			_, _ = s.Workflows.FinishRunAndPromoteStaged(ctx, run.ID, run.ExecutionEpoch, "infra_error", "config_error", nil)
+			if s.Engine != nil {
+				if done, gerr := s.Workflows.GetRun(ctx, run.ID); gerr == nil {
+					s.Engine.OnRunFinalized(ctx, done)
+				}
+			}
+			return nil, status.Error(codes.FailedPrecondition, errMsg)
 		}
 	}
 
@@ -430,8 +441,12 @@ func (s *WorkflowRunService) FinishRun(ctx context.Context, req *corev1.FinishWo
 			metricsJSON = string(raw)
 		}
 	}
-	if req.GetError() != "" || metricsJSON != "" {
-		_ = s.Workflows.SetRunFailureDetails(ctx, call.run.ID, call.claims.ExecutionEpoch, req.GetError(), 0, metricsJSON)
+	errMsg := ""
+	if conclusion != "success" && conclusion != "skipped" {
+		errMsg = strings.TrimSpace(req.GetError())
+	}
+	if errMsg != "" || metricsJSON != "" {
+		_ = s.Workflows.SetRunFailureDetails(ctx, call.run.ID, call.claims.ExecutionEpoch, errMsg, 0, metricsJSON)
 	}
 	exitCode := int(req.GetExitCode())
 	promotedCodeIntel, err := s.Workflows.FinishRunAndPromoteStaged(ctx, call.run.ID, call.claims.ExecutionEpoch, conclusion, strings.TrimSpace(req.GetReason()), &exitCode)
@@ -798,25 +813,73 @@ func (s *WorkflowRunService) resolveRunReadTree(ctx context.Context, call *verif
 	return treeID, nil
 }
 
+var errWorkflowSecretConfig = errors.New("workflow secret configuration error")
+
+type workflowSecretConfigError struct {
+	msg string
+}
+
+func (e workflowSecretConfigError) Error() string {
+	return e.msg
+}
+
+func (e workflowSecretConfigError) Is(target error) bool {
+	return target == errWorkflowSecretConfig
+}
+
+// resolveAuthorizedRunSecrets loads and resolves all declared secrets for an
+// authorized run at folder, failing closed if the secret store errors or any
+// declared secret is not provisioned at folder.
+func resolveAuthorizedRunSecrets(ctx context.Context, slices storage.SliceStore, wf workflowspec.CompiledWorkflow, folder string) (map[string]string, []string, error) {
+	if len(wf.Secrets) == 0 && len(wf.SecretBindings) == 0 {
+		return map[string]string{}, nil, nil
+	}
+	folderLabel := firstNonEmptyString(strings.TrimSpace(folder), "/")
+	if slices == nil {
+		return nil, nil, workflowSecretConfigError{
+			msg: fmt.Sprintf("secret store unavailable while resolving declared secrets at folder %s", folderLabel),
+		}
+	}
+	folderVals, err := slices.SecretValuesAt(ctx, folder)
+	if err != nil {
+		return nil, nil, workflowSecretConfigError{
+			msg: fmt.Sprintf("resolve declared secrets at folder %s: %v", folderLabel, err),
+		}
+	}
+	out, names, missing := resolveWorkflowSecrets(wf, folderVals)
+	if len(missing) > 0 {
+		return nil, nil, workflowSecretConfigError{
+			msg: fmt.Sprintf("missing declared secret(s) %s at folder %s", strings.Join(missing, ", "), folderLabel),
+		}
+	}
+	return out, names, nil
+}
+
 // resolveWorkflowSecrets maps a workflow's declared secrets (and optional
 // alias -> folder-secret SecretBindings) from folder secret values into the
-// env/secret map delivered to the executor, returning both the map and the
-// sorted list of injected env keys for masking.
-func resolveWorkflowSecrets(wf workflowspec.CompiledWorkflow, folderVals map[string]string) (map[string]string, []string) {
-	if len(folderVals) == 0 || (len(wf.Secrets) == 0 && len(wf.SecretBindings) == 0) {
-		return map[string]string{}, nil
+// env/secret map delivered to the executor, returning the map, the sorted list
+// of injected env keys for masking, and the sorted list of missing folder
+// secret names.
+func resolveWorkflowSecrets(wf workflowspec.CompiledWorkflow, folderVals map[string]string) (map[string]string, []string, []string) {
+	if len(wf.Secrets) == 0 && len(wf.SecretBindings) == 0 {
+		return map[string]string{}, nil, nil
 	}
 	out := map[string]string{}
+	missingSet := map[string]bool{}
 	if len(wf.SecretBindings) > 0 {
 		for slot, secretName := range wf.SecretBindings {
 			if val, ok := folderVals[secretName]; ok {
 				out[slot] = val
+			} else {
+				missingSet[secretName] = true
 			}
 		}
 	} else {
 		for _, name := range wf.Secrets {
 			if val, ok := folderVals[name]; ok {
 				out[name] = val
+			} else {
+				missingSet[name] = true
 			}
 		}
 	}
@@ -825,7 +888,15 @@ func resolveWorkflowSecrets(wf workflowspec.CompiledWorkflow, folderVals map[str
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	return out, names
+	var missing []string
+	if len(missingSet) > 0 {
+		missing = make([]string, 0, len(missingSet))
+		for k := range missingSet {
+			missing = append(missing, k)
+		}
+		sort.Strings(missing)
+	}
+	return out, names, missing
 }
 
 func resolveWorkflowReveal(wf workflowspec.CompiledWorkflow) []string {

@@ -141,7 +141,7 @@ func verdictToReadinessItem(name string, required bool, handle string, verdict *
 		} else {
 			item.Remediation = fmt.Sprintf("gs workflow watch %s", handle)
 		}
-	case "failed":
+	case "failed", "failure", "errored", "canceled", "cancelled", "timed_out", "infra_error":
 		item.State = "failed"
 		if item.Summary == "" {
 			item.Summary = oneLineText(clibase.FirstNonEmpty(ev.GetReason(), run.GetError(), run.GetReason()))

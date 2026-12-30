@@ -668,3 +668,121 @@ func TestRunChangesetStatusShowExplainWithReadinessAndBrief(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildReadinessSummaryErroredAndCanceledVerdicts(t *testing.T) {
+	cs := &corev1.Changeset{
+		Id:                "cs_f39baccbcd123456",
+		Status:            "draft",
+		CurrentPatchsetId: "ps_1",
+		SubmitRequirements: &corev1.SubmitRequirements{
+			RequiredChecks: []string{"src/e2e-mysql", "src/lint", "src/no-run"},
+		},
+	}
+	data := ReadinessData{
+		Verdicts: []*corev1.CheckVerdict{
+			{
+				CheckKey:           "src/e2e-mysql",
+				PatchsetId:         "ps_1",
+				Status:             "errored",
+				Required:           true,
+				ProducerWorkflowId: "src/e2e-mysql",
+				ActiveEvidence: &corev1.CheckEvidence{
+					Id:           "ev_mysql",
+					RunId:        "wrun_mysql",
+					EvidenceKind: "runner_execution",
+				},
+			},
+			{
+				CheckKey:           "src/lint",
+				PatchsetId:         "ps_1",
+				Status:             "canceled",
+				Required:           true,
+				ProducerWorkflowId: "src/lint",
+				ActiveEvidence: &corev1.CheckEvidence{
+					Id:           "ev_lint",
+					RunId:        "wrun_lint",
+					EvidenceKind: "runner_execution",
+					Reason:       "canceled",
+				},
+			},
+			{
+				CheckKey:           "src/no-run",
+				PatchsetId:         "ps_1",
+				Status:             "errored",
+				Required:           true,
+				ProducerWorkflowId: "src/no-run",
+			},
+		},
+		WorkflowRuns: []*corev1.WorkflowRun{
+			{
+				Id:         "wrun_mysql",
+				WorkflowId: "src/e2e-mysql",
+				PatchsetId: "ps_1",
+				Phase:      "completed",
+				Conclusion: "infra_error",
+				Reason:     "checkout_error",
+				Error:      "manifest HTTP 502: error code: 502",
+			},
+			{
+				Id:         "wrun_lint",
+				WorkflowId: "src/lint",
+				PatchsetId: "ps_1",
+				Phase:      "completed",
+				Conclusion: "canceled",
+				Reason:     "canceled",
+			},
+		},
+	}
+
+	summary := BuildReadinessSummary(cs, data)
+	if summary == nil || summary.Ready {
+		t.Fatalf("expected blocked ReadinessSummary, got %+v", summary)
+	}
+	if len(summary.RequiredChecks) != 3 {
+		t.Fatalf("len(RequiredChecks) = %d, want 3", len(summary.RequiredChecks))
+	}
+	for _, c := range summary.RequiredChecks {
+		if c.State != "failed" {
+			t.Errorf("check %s (raw=%s) state = %q, want failed", c.Name, c.RawStatus, c.State)
+		}
+		if c.Remediation == "" {
+			t.Errorf("check %s (raw=%s) missing remediation", c.Name, c.RawStatus)
+		}
+	}
+	if len(summary.Blockers) != 3 {
+		t.Fatalf("len(Blockers) = %d, want 3: %+v", len(summary.Blockers), summary.Blockers)
+	}
+	wantByTarget := map[string]struct {
+		summarySubstr string
+		remediation   string
+	}{
+		"src/e2e-mysql": {
+			summarySubstr: "required check src/e2e-mysql errored (wrun_mysql): manifest HTTP 502: error code: 502",
+			remediation:   "gs workflow logs wrun_mysql --failures && gs workflow rerun wrun_mysql",
+		},
+		"src/lint": {
+			summarySubstr: "required check src/lint canceled (wrun_lint): canceled",
+			remediation:   "gs workflow logs wrun_lint --failures && gs workflow rerun wrun_lint",
+		},
+		"src/no-run": {
+			summarySubstr: "required check src/no-run errored",
+			remediation:   "gs workflow rerun --changeset f39baccbcd src/no-run",
+		},
+	}
+	for _, b := range summary.Blockers {
+		if b.Kind != "check_failed" {
+			t.Errorf("blocker %s kind = %q, want check_failed (summary=%q)", b.Target, b.Kind, b.Summary)
+		}
+		want, ok := wantByTarget[b.Target]
+		if !ok {
+			t.Errorf("unexpected blocker target %q", b.Target)
+			continue
+		}
+		if !strings.Contains(b.Summary, want.summarySubstr) {
+			t.Errorf("blocker %s summary = %q, want substring %q", b.Target, b.Summary, want.summarySubstr)
+		}
+		if b.Remediation != want.remediation {
+			t.Errorf("blocker %s remediation = %q, want %q", b.Target, b.Remediation, want.remediation)
+		}
+	}
+}

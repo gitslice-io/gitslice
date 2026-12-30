@@ -407,7 +407,11 @@ func (d *Daemon) handleAssignedRun(
 		CacheMisses: result.CacheMisses,
 		Runtime:     result.Runtime,
 	}
-	emitTerminal(conclusion, reason, result.ExitCode, OneLineSummary(result.Summary), captured, nil, metrics)
+	summary := ""
+	if conclusion != "success" && conclusion != "skipped" {
+		summary = OneLineSummary(result.Summary)
+	}
+	emitTerminal(conclusion, reason, result.ExitCode, summary, captured, nil, metrics)
 
 	// Release the execution slot immediately before non-critical cache writebacks
 	// so queued workflow runs are never blocked waiting on cache uploads.
@@ -579,7 +583,7 @@ func (d *Daemon) handleAssignedAgentRun(
 		}
 		emitTerminal("failure", fmt.Sprintf("exit_%d", exitCode), exitCode, OneLineSummary(res.Err.Error()), nil, outputs, metrics)
 	default:
-		emitTerminal("success", "", 0, "exit 0", nil, outputs, metrics)
+		emitTerminal("success", "", 0, "", nil, outputs, metrics)
 	}
 }
 

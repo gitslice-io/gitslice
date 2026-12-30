@@ -553,8 +553,12 @@ func (s *RunnerService) claimAndPushRun(ctx context.Context, runner *corev1.Runn
 	if aerr != nil {
 		slog.WarnContext(ctx, "build runner assignment failed", "run_id", claimed.ID, "workflow_id", claimed.WorkflowID, "runner_id", runner.GetId(), "error", aerr)
 		conn.UntrackRun(claimed.ID)
+		reason := "assignment_error"
+		if errors.Is(aerr, errWorkflowSecretConfig) {
+			reason = "config_error"
+		}
 		_ = s.Workflows.SetRunFailureDetails(ctx, claimed.ID, claimed.ExecutionEpoch, aerr.Error(), 0, "")
-		_, _ = s.Workflows.FinishRunAndPromoteStaged(ctx, claimed.ID, claimed.ExecutionEpoch, "infra_error", "assignment_error", nil)
+		_, _ = s.Workflows.FinishRunAndPromoteStaged(ctx, claimed.ID, claimed.ExecutionEpoch, "infra_error", reason, nil)
 		if s.engine != nil {
 			if done, gerr := s.Workflows.GetRun(ctx, claimed.ID); gerr == nil {
 				s.engine.OnRunFinalized(ctx, done)
@@ -723,13 +727,14 @@ func (s *RunnerService) buildRunnerAssignment(
 	}
 
 	// Inject authorized secrets into env (marking secret_env for redaction).
-	if canInjectRunSecrets(ctx, s.Workflows, inv, run) && (len(wf.Secrets) > 0 || len(wf.SecretBindings) > 0) && s.Slices != nil {
-		if vals, serr := s.Slices.SecretValuesAt(ctx, run.Folder); serr == nil {
-			injected, names := resolveWorkflowSecrets(wf, vals)
-			for _, k := range names {
-				env[k] = injected[k]
-				a.SecretEnv = append(a.SecretEnv, k)
-			}
+	if canInjectRunSecrets(ctx, s.Workflows, inv, run) && (len(wf.Secrets) > 0 || len(wf.SecretBindings) > 0) {
+		injected, names, serr := resolveAuthorizedRunSecrets(ctx, s.Slices, wf, run.Folder)
+		if serr != nil {
+			return nil, serr
+		}
+		for _, k := range names {
+			env[k] = injected[k]
+			a.SecretEnv = append(a.SecretEnv, k)
 		}
 	}
 	a.ConfidentialCache = len(a.SecretEnv) > 0 || len(wf.Reveal) > 0

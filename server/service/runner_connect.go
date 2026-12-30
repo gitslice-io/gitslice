@@ -450,8 +450,12 @@ func (s *RunnerService) handleWorkflowRunUpdate(ctx context.Context, runnerID st
 			metricsJSON = string(raw)
 		}
 	}
-	if upd.GetSummary() != "" || metricsJSON != "" {
-		_ = s.Workflows.SetRunFailureDetails(ctx, runID, epoch, upd.GetSummary(), 0, metricsJSON)
+	errMsg := ""
+	if conclusion != "success" && conclusion != "skipped" {
+		errMsg = strings.TrimSpace(upd.GetSummary())
+	}
+	if errMsg != "" || metricsJSON != "" {
+		_ = s.Workflows.SetRunFailureDetails(ctx, runID, epoch, errMsg, 0, metricsJSON)
 	}
 	exitCode := int(upd.GetExitCode())
 	promotedCodeIntel, err := s.Workflows.FinishRunAndPromoteStaged(ctx, runID, epoch, conclusion, strings.TrimSpace(upd.GetReason()), &exitCode)

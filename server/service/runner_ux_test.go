@@ -335,3 +335,139 @@ bash:
 	}
 	_ = otherRunner
 }
+
+func TestHandleWorkflowRunUpdateSuccessDoesNotPopulateErrorMessage(t *testing.T) {
+	mem, h := newMemoryHandlers()
+	alice := asUser(t, h, "user_alice", "alice")
+
+	if _, err := h.Auth.CreateOrganization(alice, &corev1.CreateOrganizationRequest{Slug: "errorg"}); err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+	homeRef := &corev1.SliceRef{Account: "errorg", Slice: "home"}
+	commitSliceFile(t, alice, h, mem, homeRef, "/errorg/.gitslice/workflows/ok-job.yaml", `version: 2
+on: [manual]
+runs_on:
+  labels: [ci]
+bash:
+  container:
+    image: alpine
+  checkout: none
+  run: "echo ok"
+`)
+	projRunner := projector.NewRunner(projector.Config{
+		Repo:        mem.Repository,
+		Checkpoints: mem.Projectors,
+	})
+	projRunner.Register(h.Workflow.Engine.NewWorkflowProjector())
+	if _, err := projRunner.RunOnce(alice); err != nil {
+		t.Fatalf("project workflows: %v", err)
+	}
+	runner, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{
+		SubjectID: optionalSubject(alice), Account: "errorg", Name: "err-box", Runtime: workflowRunnerRuntime, Version: "0.5.0",
+	})
+	if err != nil {
+		t.Fatalf("RegisterRunner: %v", err)
+	}
+	if _, err := h.Runner.SetRunnerLabels(alice, &corev1.SetRunnerLabelsRequest{
+		RunnerId: runner.GetId(), Labels: []string{"ci"},
+	}); err != nil {
+		t.Fatalf("SetRunnerLabels: %v", err)
+	}
+
+	conn := h.Runner.hub.RegisterDaemon(runner.GetId(), "inst-err", 4)
+	defer h.Runner.hub.UnregisterDaemon(conn)
+
+	// 1. Succeeded run with summary="exit 0" (e.g. older runnerd) must NOT populate run.Error,
+	//    while still persisting run metrics.
+	trigOK, err := h.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account: "errorg", WorkflowId: "ok-job",
+	})
+	if err != nil || trigOK.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow(ok): (%+v, %v)", trigOK, err)
+	}
+	okRunID := trigOK.GetRun().GetId()
+	h.Runner.dispatchQueuedForRunner(alice, runner.GetId(), conn)
+	var okAssign *corev1.WorkflowRunAssignment
+	select {
+	case msg := <-conn.Send:
+		if ar := msg.GetAssignRuns(); ar != nil && len(ar.GetRuns()) > 0 {
+			okAssign = ar.GetRuns()[0]
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for ok assignment")
+	}
+	if okAssign == nil || okAssign.GetRunId() != okRunID {
+		t.Fatalf("unexpected ok assignment: %+v", okAssign)
+	}
+	h.Runner.handleWorkflowRunUpdate(alice, runner.GetId(), conn, &corev1.WorkflowRunUpdate{
+		RunId:          okRunID,
+		ExecutionEpoch: okAssign.GetExecutionEpoch(),
+		ClientSeq:      1,
+		Final:          true,
+		Conclusion:     "success",
+		ExitCode:       0,
+		Summary:        "exit 0",
+		Metrics:        &corev1.RunMetrics{SetupMs: 120, RunMs: 345},
+	})
+
+	gotOK, err := h.Workflow.GetRun(alice, &corev1.GetRunRequest{RunId: okRunID})
+	if err != nil {
+		t.Fatalf("GetRun(ok): %v", err)
+	}
+	if gotOK.GetPhase() != "completed" || gotOK.GetConclusion() != "success" {
+		t.Fatalf("ok run = (phase=%q conclusion=%q), want completed/success", gotOK.GetPhase(), gotOK.GetConclusion())
+	}
+	if gotOK.GetError() != "" {
+		t.Fatalf("succeeded run error = %q, want empty", gotOK.GetError())
+	}
+	if gotOK.GetMetrics() == nil || gotOK.GetMetrics().GetRunMs() != 345 || gotOK.GetMetrics().GetSetupMs() != 120 {
+		t.Fatalf("succeeded run metrics = %+v, want setup_ms=120 run_ms=345", gotOK.GetMetrics())
+	}
+
+	// 2. Failed run must still preserve summary in run.Error alongside metrics.
+	trigFail, err := h.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account: "errorg", WorkflowId: "ok-job",
+	})
+	if err != nil || trigFail.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow(fail): (%+v, %v)", trigFail, err)
+	}
+	failRunID := trigFail.GetRun().GetId()
+	h.Runner.dispatchQueuedForRunner(alice, runner.GetId(), conn)
+	var failAssign *corev1.WorkflowRunAssignment
+	failDeadline := time.After(2 * time.Second)
+	for failAssign == nil {
+		select {
+		case msg := <-conn.Send:
+			if ar := msg.GetAssignRuns(); ar != nil && len(ar.GetRuns()) > 0 {
+				failAssign = ar.GetRuns()[0]
+			}
+		case <-failDeadline:
+			t.Fatalf("timed out waiting for fail assignment")
+		}
+	}
+	if failAssign.GetRunId() != failRunID {
+		t.Fatalf("unexpected fail assignment: %+v", failAssign)
+	}
+	h.Runner.handleWorkflowRunUpdate(alice, runner.GetId(), conn, &corev1.WorkflowRunUpdate{
+		RunId:          failRunID,
+		ExecutionEpoch: failAssign.GetExecutionEpoch(),
+		ClientSeq:      1,
+		Final:          true,
+		Conclusion:     "failure",
+		Reason:         "exit_1",
+		ExitCode:       1,
+		Summary:        "TestFoo failed",
+		Metrics:        &corev1.RunMetrics{RunMs: 789},
+	})
+
+	gotFail, err := h.Workflow.GetRun(alice, &corev1.GetRunRequest{RunId: failRunID})
+	if err != nil {
+		t.Fatalf("GetRun(fail): %v", err)
+	}
+	if gotFail.GetError() != "TestFoo failed" {
+		t.Fatalf("failed run error = %q, want %q", gotFail.GetError(), "TestFoo failed")
+	}
+	if gotFail.GetMetrics() == nil || gotFail.GetMetrics().GetRunMs() != 789 {
+		t.Fatalf("failed run metrics = %+v, want run_ms=789", gotFail.GetMetrics())
+	}
+}
