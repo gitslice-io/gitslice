@@ -1104,6 +1104,24 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 	return nil
 }
 
+// buildWorkflowInvocationKey builds a deterministic invocation_key guaranteed
+// to fit inside workflow_invocations.invocation_key (VARCHAR(128)) for any
+// account_id and workflow_id length (both of which are already part of the
+// table's UNIQUE (account_id, workflow_id, event_id, invocation_key) key).
+func buildWorkflowInvocationKey(account, workflowID, eventID, subjectID, requirementSetID string, isPreview bool) string {
+	var raw string
+	if subjectID != "" && requirementSetID != "" && !isPreview {
+		raw = fmt.Sprintf("subj:%s:rset:%s", subjectID, requirementSetID)
+	} else {
+		raw = fmt.Sprintf("ev:%s:subj:%s", eventID, subjectID)
+	}
+	if len(raw) <= 128 {
+		return raw
+	}
+	sum := sha256.Sum256([]byte(account + "\x00" + workflowID + "\x00" + raw))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 // expandUsesWorkflow transitively resolves a uses: template workflow against
 // callerCommit/callerTreeID, returning the expanded CompiledWorkflow, its
 // transitive TemplatePins, and the merged template default + with: inputs.
@@ -1312,13 +1330,7 @@ func (e *WorkflowEngine) LaunchWorkflowForEvent(
 	}
 
 	invID, _ := objectid.RandomID("winv")
-	invKey := fmt.Sprintf("%s:%s:%s:%s", account, wf.ID, wfEvent.ID, subjectID)
-	if subjectID != "" && requirementSetID != "" && !isPreview {
-		// Deduplicate multiple events targeting the same workflow, validation subject,
-		// and requirement set generation onto one invocation; never bind a newer
-		// requirement set to an older generation's invocation.
-		invKey = fmt.Sprintf("%s:%s:subj:%s:rset:%s", account, wf.ID, subjectID, requirementSetID)
-	}
+	invKey := buildWorkflowInvocationKey(account, wf.ID, wfEvent.ID, subjectID, requirementSetID, isPreview)
 	maxAttempts := wf.Retry.MaxAttempts
 	if maxAttempts < 1 {
 		maxAttempts = 1

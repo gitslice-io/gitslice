@@ -626,3 +626,26 @@ with:
 		t.Fatalf("EvaluateSubjectReadiness(gen4 after template change) = (ready=%v, pending=%v, err=%v), want ready=false pending=[payment/github-ci]", ready4, pending4, err)
 	}
 }
+
+func TestBuildWorkflowInvocationKeyFitsVARCHAR128(t *testing.T) {
+	subj := "vsub_8a3ee3b9c36327c052adedbe56f54163"
+	rset := "rset_b26604e84d99dc0958b02f4c0cd8b3c8"
+	longWF := "workers/workflow-dispatch/test-exec"
+	k := buildWorkflowInvocationKey("gitslice", longWF, "wev_1234567890abcdef1234567890abcdef", subj, rset, false)
+	if len(k) > 128 {
+		t.Fatalf("invocation_key len = %d > 128: %q", len(k), k)
+	}
+	if k != "subj:"+subj+":rset:"+rset {
+		t.Fatalf("unexpected invocation_key = %q", k)
+	}
+	// Preview / non-subject events also stay <= 128 chars.
+	previewKey := buildWorkflowInvocationKey("gitslice", longWF, "wev_1234567890abcdef1234567890abcdef", subj, rset, true)
+	if len(previewKey) > 128 || previewKey != "ev:wev_1234567890abcdef1234567890abcdef:subj:"+subj {
+		t.Fatalf("unexpected preview invocation_key (len=%d): %q", len(previewKey), previewKey)
+	}
+	// Very long synthetic IDs still stay <= 128 via deterministic sha256 fallback.
+	huge := buildWorkflowInvocationKey("gitslice", longWF, "wev_"+string(make([]byte, 100)), "vsub_"+string(make([]byte, 100)), "rset_"+string(make([]byte, 100)), false)
+	if len(huge) > 128 {
+		t.Fatalf("huge invocation_key len = %d > 128: %q", len(huge), huge)
+	}
+}
