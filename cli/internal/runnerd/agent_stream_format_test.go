@@ -27,7 +27,7 @@ func TestAGYStreamOutputCoalescesTextDeltasAndIncludesToolAndResultDiagnostics(t
 	var lines []string
 	streamHarnessOutput(strings.NewReader(stream), "agy", "stdout", func(_, line string) {
 		lines = append(lines, line)
-	}, nil, nil)
+	}, nil, nil, nil)
 
 	want := []string{
 		"[init] model=gemini-4-neon-high",
@@ -52,7 +52,7 @@ func TestHarnessStreamFormatterAGYTextDeltaEdgeCases(t *testing.T) {
 		var lines []string
 		streamHarnessOutput(strings.NewReader(stream), "agy", "stdout", func(_, line string) {
 			lines = append(lines, line)
-		}, nil, nil)
+		}, nil, nil, nil)
 
 		assertStringSliceEqual(t, lines, []string{
 			"  - item one",
@@ -78,7 +78,7 @@ func TestHarnessStreamFormatterAGYTextDeltaEdgeCases(t *testing.T) {
 		var lines []string
 		streamHarnessOutput(strings.NewReader(stream), "agy", "stdout", func(_, line string) {
 			lines = append(lines, line)
-		}, nil, nil)
+		}, nil, nil, nil)
 
 		assertStringSliceEqual(t, lines, []string{
 			"First turn",
@@ -100,7 +100,7 @@ func TestHarnessStreamFormatterAGYTextDeltaEdgeCases(t *testing.T) {
 		var lines []string
 		streamHarnessOutput(strings.NewReader(stream), "agy", "stdout", func(_, line string) {
 			lines = append(lines, line)
-		}, nil, nil)
+		}, nil, nil, nil)
 
 		assertStringSliceEqual(t, lines, []string{
 			"[step] tool: run_command",

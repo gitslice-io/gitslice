@@ -36,10 +36,30 @@ func TestResolveEffectiveLocalCIPrecedence(t *testing.T) {
 	if run, skip, best := (Deps{LocalCI: true, SkipLocalCIByDefault: true}).resolveEffectiveLocalCI(workspace.UserConfig{}, true); !run || skip || best {
 		t.Fatalf("explicit --local-ci = (%v,%v,%v), want (true,false,false)", run, skip, best)
 	}
-	// Env GITSLICE_LOCAL_CI=1 enables best-effort local CI.
-	t.Setenv("GITSLICE_LOCAL_CI", "1")
-	if run, skip, best := (Deps{SkipLocalCIByDefault: true}).resolveEffectiveLocalCI(workspace.UserConfig{}, true); !run || skip || !best {
-		t.Fatalf("env GITSLICE_LOCAL_CI=1 = (%v,%v,%v), want (true,false,true)", run, skip, best)
+	// Env GITSLICE_LOCAL_CI=1 (and other truthy values) enables best-effort local CI.
+	for _, val := range []string{"1", "true", "yes", "on", " TRUE "} {
+		t.Setenv("GITSLICE_LOCAL_CI", val)
+		if run, skip, best := (Deps{SkipLocalCIByDefault: true}).resolveEffectiveLocalCI(workspace.UserConfig{}, true); !run || skip || !best {
+			t.Fatalf("env GITSLICE_LOCAL_CI=%q = (%v,%v,%v), want (true,false,true)", val, run, skip, best)
+		}
+		// Explicit --no-local-ci still overrides truthy env.
+		if run, skip, best := (Deps{NoLocalCI: true}).resolveEffectiveLocalCI(workspace.UserConfig{LocalCI: boolPtr(true)}, false); run || !skip || best {
+			t.Fatalf("--no-local-ci with env GITSLICE_LOCAL_CI=%q = (%v,%v,%v), want (false,true,false)", val, run, skip, best)
+		}
+	}
+	// Explicit falsy GITSLICE_LOCAL_CI overrides config local_ci=true.
+	for _, val := range []string{"0", "false", "no", "off", " FALSE "} {
+		t.Setenv("GITSLICE_LOCAL_CI", val)
+		if run, skip, best := (Deps{}).resolveEffectiveLocalCI(workspace.UserConfig{LocalCI: boolPtr(true)}, false); run || !skip || best {
+			t.Fatalf("env GITSLICE_LOCAL_CI=%q with config local_ci=true (non-submit) = (%v,%v,%v), want (false,true,false)", val, run, skip, best)
+		}
+		if run, skip, best := (Deps{SkipLocalCIByDefault: true}).resolveEffectiveLocalCI(workspace.UserConfig{LocalCI: boolPtr(true)}, true); run || !skip || best {
+			t.Fatalf("env GITSLICE_LOCAL_CI=%q with config local_ci=true (submit) = (%v,%v,%v), want (false,true,false)", val, run, skip, best)
+		}
+		// Explicit --local-ci flag still overrides falsy env.
+		if run, skip, best := (Deps{LocalCI: true}).resolveEffectiveLocalCI(workspace.UserConfig{}, false); !run || skip || best {
+			t.Fatalf("explicit --local-ci with env GITSLICE_LOCAL_CI=%q = (%v,%v,%v), want (true,false,false)", val, run, skip, best)
+		}
 	}
 }
 

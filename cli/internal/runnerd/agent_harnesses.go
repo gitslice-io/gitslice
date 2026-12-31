@@ -693,6 +693,25 @@ func detectStructuredHarnessAbort(normHarness, text string) string {
 	return ""
 }
 
+// DetectHarnessIdleWait inspects a raw output line emitted by an agent harness
+// and returns the diagnostic line when headless agy reports going idle while
+// waiting for background tasks or subagents. Structured JSON lines are ignored
+// so tool output or agent prose quoting the phrase never triggers false
+// positives.
+func DetectHarnessIdleWait(harness, rawLine string) string {
+	if NormalizeAgentHarness(harness) != "agy" {
+		return ""
+	}
+	trimmed := strings.TrimSpace(rawLine)
+	if trimmed == "" || strings.HasPrefix(trimmed, "{") {
+		return ""
+	}
+	if strings.Contains(strings.ToLower(trimmed), "root agent idle; waiting for ") {
+		return trimmed
+	}
+	return ""
+}
+
 func asString(v any) string {
 	s, _ := v.(string)
 	return s

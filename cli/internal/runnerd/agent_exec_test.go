@@ -1289,3 +1289,365 @@ exit 0
 		t.Fatalf("err = %q, want real jetski abort message", res.Err.Error())
 	}
 }
+
+func TestAgentWorkspaceAndEnvRespectFalsyLocalCI(t *testing.T) {
+	for _, falsy := range []string{"0", "false", "no", "off", " FALSE "} {
+		ws, err := prepareAgentWorkspace(AgentExecOptions{
+			RunID:      "arun_local_ci_off",
+			GSToken:    "gsk_ephemeral",
+			ServerAddr: "api.gitslice.io:443",
+			Env:        map[string]string{"GITSLICE_LOCAL_CI": falsy},
+		}, "agy", AgentSandboxHost)
+		if err != nil {
+			t.Fatalf("prepareAgentWorkspace(%q): %v", falsy, err)
+		}
+		raw, err := os.ReadFile(filepath.Join(ws.configDir, "config.json"))
+		_ = os.RemoveAll(ws.tmpDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg map[string]any
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := cfg["local_ci"]; exists {
+			t.Fatalf("GITSLICE_LOCAL_CI=%q: expected config.json to omit local_ci, got %+v", falsy, cfg)
+		}
+	}
+
+	// Host default without falsy GITSLICE_LOCAL_CI still enables local_ci.
+	wsDefault, err := prepareAgentWorkspace(AgentExecOptions{
+		RunID:      "arun_local_ci_default",
+		GSToken:    "gsk_ephemeral",
+		ServerAddr: "api.gitslice.io:443",
+	}, "agy", AgentSandboxHost)
+	if err != nil {
+		t.Fatalf("prepareAgentWorkspace(default): %v", err)
+	}
+	rawDef, err := os.ReadFile(filepath.Join(wsDefault.configDir, "config.json"))
+	_ = os.RemoveAll(wsDefault.tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defCfg map[string]any
+	if err := json.Unmarshal(rawDef, &defCfg); err != nil {
+		t.Fatal(err)
+	}
+	if defCfg["local_ci"] != true {
+		t.Fatalf("default host config.json = %+v, want local_ci=true", defCfg)
+	}
+
+	// buildIsolatedAgentEnv strips host GITSLICE_LOCAL_CI and does not emit a
+	// duplicate GITSLICE_LOCAL_CI=1 when opts.Env sets GITSLICE_LOCAL_CI=0.
+	env := buildIsolatedAgentEnv(
+		[]string{"PATH=/usr/bin", "GITSLICE_LOCAL_CI=1"},
+		"/tmp/cfg",
+		"/tmp/event.json",
+		"/tmp/prompt.md",
+		AgentExecOptions{
+			RunID:      "arun_local_ci_env",
+			GSToken:    "gsk_ephemeral",
+			ServerAddr: "api.gitslice.io:443",
+			Env:        map[string]string{"GITSLICE_LOCAL_CI": "0"},
+		},
+		"agy",
+	)
+	var localCIEntries []string
+	for _, entry := range env {
+		if k, _, ok := strings.Cut(entry, "="); ok && strings.EqualFold(k, "GITSLICE_LOCAL_CI") {
+			localCIEntries = append(localCIEntries, entry)
+		}
+	}
+	if len(localCIEntries) != 1 || localCIEntries[0] != "GITSLICE_LOCAL_CI=0" {
+		t.Fatalf("GITSLICE_LOCAL_CI entries = %v, want [GITSLICE_LOCAL_CI=0]", localCIEntries)
+	}
+}
+
+func TestExecuteAgentJobSurfacesAndFailsOnUncommittedEditsWithoutChangeset(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test is unix-only")
+	}
+
+	t.Run("mid-wait idle exit with uncommitted edits fails and surfaces paths", func(t *testing.T) {
+		dir := t.TempDir()
+		gsEnvLog := filepath.Join(dir, "gs-status.env")
+		fakeGS := filepath.Join(dir, "gs")
+		gsScript := fmt.Sprintf(`#!/bin/sh
+set -eu
+if [ "${1:-}" = "status" ]; then
+  printf 'GITSLICE_SUPPRESS_FRICTION=%%s\n' "${GITSLICE_SUPPRESS_FRICTION:-}" > %q
+  printf '{"changed_path_count":2,"changed_paths":["web/src/routes/DocPage.tsx","src/README.md"]}\n'
+  exit 0
+fi
+exit 0
+`, gsEnvLog)
+		if err := os.WriteFile(fakeGS, []byte(gsScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		fakeAgy := filepath.Join(dir, "agy")
+		agyScript := `#!/bin/sh
+set -eu
+mkdir -p .gs
+printf '{"account":"gitslice","slice":"home"}\n' > .gs/slice.json
+echo '{"event":"init","init":{"conversation_id":"conv-idle-1","model":"gemini-4"}}'
+echo 'root agent idle; waiting for 1 background task(s) to finish' >&2
+echo '{"event":"result","result":{"status":"SUCCESS","response":"Waiting for background task to finish."}}'
+exit 0
+`
+		if err := os.WriteFile(fakeAgy, []byte(agyScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		var logMu sync.Mutex
+		var logLines []string
+		res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+			RunID:             "arun_idle_uncommitted",
+			Harness:           "agy",
+			EnabledHarnesses:  []string{"agy"},
+			SkipWorkspaceInit: true,
+			GSToken:           "gsk_test",
+			ServerAddr:        "127.0.0.1:50051",
+			GSBin:             fakeGS,
+			BinOverrides:      map[string]string{"agy": fakeAgy},
+			OnLogLine: func(stream, line string) {
+				logMu.Lock()
+				logLines = append(logLines, stream+": "+line)
+				logMu.Unlock()
+			},
+		})
+		if res.Err == nil || res.ExitCode == 0 || res.Outputs["exit_code"] == "0" {
+			t.Fatalf("expected failure on premature idle exit with uncommitted edits, got %+v", res)
+		}
+		if res.Outputs["uncommitted_changes"] != "2" {
+			t.Fatalf("uncommitted_changes = %q, want 2 (outputs=%+v)", res.Outputs["uncommitted_changes"], res.Outputs)
+		}
+		if !strings.Contains(res.Outputs["uncommitted_paths"], "web/src/routes/DocPage.tsx") ||
+			!strings.Contains(res.Outputs["uncommitted_paths"], "src/README.md") {
+			t.Fatalf("uncommitted_paths = %q, want both changed paths", res.Outputs["uncommitted_paths"])
+		}
+		if !strings.Contains(res.Outputs["idle_wait_detected"], "root agent idle; waiting for 1 background task(s) to finish") {
+			t.Fatalf("idle_wait_detected = %q, want idle wait message", res.Outputs["idle_wait_detected"])
+		}
+		joinedLogs := strings.Join(logLines, "\n")
+		if !strings.Contains(joinedLogs, "web/src/routes/DocPage.tsx") || !strings.Contains(joinedLogs, "src/README.md") {
+			t.Fatalf("expected runner logs to surface uncommitted paths, got:\n%s", joinedLogs)
+		}
+		envBytes, err := os.ReadFile(gsEnvLog)
+		if err != nil {
+			t.Fatalf("expected gs status to run: %v", err)
+		}
+		if strings.TrimSpace(string(envBytes)) != "GITSLICE_SUPPRESS_FRICTION=1" {
+			t.Fatalf("gs status env = %q, want GITSLICE_SUPPRESS_FRICTION=1", string(envBytes))
+		}
+	})
+
+	t.Run("uncommitted edits with no changeset fails even without idle-wait line", func(t *testing.T) {
+		dir := t.TempDir()
+		fakeGS := filepath.Join(dir, "gs")
+		gsScript := `#!/bin/sh
+set -eu
+if [ "${1:-}" = "status" ]; then
+  printf '{"changed_path_count":1,"changed_paths":["src/cli/main.go"]}\n'
+  exit 0
+fi
+exit 0
+`
+		if err := os.WriteFile(fakeGS, []byte(gsScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fakeAgy := filepath.Join(dir, "agy")
+		agyScript := `#!/bin/sh
+set -eu
+mkdir -p .gs
+printf '{"account":"gitslice","slice":"home"}\n' > .gs/slice.json
+echo '{"event":"result","result":{"status":"SUCCESS","response":"Done editing."}}'
+exit 0
+`
+		if err := os.WriteFile(fakeAgy, []byte(agyScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+			RunID:             "arun_dirty_no_cs",
+			Harness:           "agy",
+			EnabledHarnesses:  []string{"agy"},
+			SkipWorkspaceInit: true,
+			GSToken:           "gsk_test",
+			ServerAddr:        "127.0.0.1:50051",
+			GSBin:             fakeGS,
+			BinOverrides:      map[string]string{"agy": fakeAgy},
+		})
+		if res.Err == nil || res.ExitCode == 0 {
+			t.Fatalf("expected failure when uncommitted edits would be discarded, got %+v", res)
+		}
+		if res.Outputs["uncommitted_changes"] != "1" || res.Outputs["uncommitted_paths"] != "src/cli/main.go" {
+			t.Fatalf("unexpected uncommitted outputs: %+v", res.Outputs)
+		}
+	})
+
+	t.Run("idle wait with clean workspace warns without false-failing", func(t *testing.T) {
+		dir := t.TempDir()
+		fakeGS := filepath.Join(dir, "gs")
+		gsScript := `#!/bin/sh
+set -eu
+if [ "${1:-}" = "status" ]; then
+  printf '{"changed_path_count":0,"changed_paths":[]}\n'
+  exit 0
+fi
+exit 0
+`
+		if err := os.WriteFile(fakeGS, []byte(gsScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fakeAgy := filepath.Join(dir, "agy")
+		agyScript := `#!/bin/sh
+set -eu
+mkdir -p .gs
+printf '{"account":"gitslice","slice":"home"}\n' > .gs/slice.json
+echo 'root agent idle; waiting for 1 background task(s) to finish' >&2
+echo '{"event":"result","result":{"status":"SUCCESS","response":"No changes required."}}'
+exit 0
+`
+		if err := os.WriteFile(fakeAgy, []byte(agyScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		var logMu sync.Mutex
+		var logLines []string
+		res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+			RunID:             "arun_idle_clean",
+			Harness:           "agy",
+			EnabledHarnesses:  []string{"agy"},
+			SkipWorkspaceInit: true,
+			GSToken:           "gsk_test",
+			ServerAddr:        "127.0.0.1:50051",
+			GSBin:             fakeGS,
+			BinOverrides:      map[string]string{"agy": fakeAgy},
+			OnLogLine: func(stream, line string) {
+				logMu.Lock()
+				logLines = append(logLines, stream+": "+line)
+				logMu.Unlock()
+			},
+		})
+		if res.Err != nil || res.ExitCode != 0 {
+			t.Fatalf("expected clean workspace idle-wait run to warn without failing, got %+v", res)
+		}
+		if !strings.Contains(res.Outputs["idle_wait_detected"], "root agent idle; waiting for 1 background task(s) to finish") {
+			t.Fatalf("expected idle_wait_detected output, got %+v", res.Outputs)
+		}
+		if !strings.Contains(strings.Join(logLines, "\n"), "warning:") {
+			t.Fatalf("expected warning log line, got %v", logLines)
+		}
+	})
+
+	t.Run("run with created changeset succeeds even if idle wait appeared earlier", func(t *testing.T) {
+		dir := t.TempDir()
+		fakeGS := filepath.Join(dir, "gs")
+		gsScript := `#!/bin/sh
+set -eu
+exit 0
+`
+		if err := os.WriteFile(fakeGS, []byte(gsScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fakeAgy := filepath.Join(dir, "agy")
+		agyScript := `#!/bin/sh
+set -eu
+mkdir -p .gs
+printf '{"account":"gitslice","slice":"home"}\n' > .gs/slice.json
+printf '{"current_changeset_id":"cs_created_1","base_commit_id":"c1"}\n' > .gs/state.json
+echo 'root agent idle; waiting for 1 background task(s) to finish' >&2
+echo '{"event":"result","result":{"status":"SUCCESS","response":"Pushed changeset."}}'
+exit 0
+`
+		if err := os.WriteFile(fakeAgy, []byte(agyScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+			RunID:             "arun_idle_with_cs",
+			Harness:           "agy",
+			EnabledHarnesses:  []string{"agy"},
+			SkipWorkspaceInit: true,
+			GSToken:           "gsk_test",
+			ServerAddr:        "127.0.0.1:50051",
+			GSBin:             fakeGS,
+			BinOverrides:      map[string]string{"agy": fakeAgy},
+		})
+		if res.Err != nil || res.ExitCode != 0 || res.ChangesetID != "cs_created_1" {
+			t.Fatalf("expected success when changeset was created, got %+v", res)
+		}
+	})
+
+	t.Run("agent-setup baseline dirty files are excluded from post-run uncommitted check", func(t *testing.T) {
+		dir := t.TempDir()
+		fakeGS := filepath.Join(dir, "gs")
+		gsScript := `#!/bin/sh
+set -eu
+case "${1:-}" in
+  init)
+    mkdir -p .gs
+    printf '{"account":"gitslice","slice":"home"}\n' > .gs/slice.json
+    exit 0
+    ;;
+  workspace)
+    # Simulate gs workspace agent-setup creating a local settings file.
+    mkdir -p .claude
+    printf '{"permissions":{}}\n' > .claude/settings.local.json
+    exit 0
+    ;;
+  status)
+    printf '{"changed_path_count":1,"changed_paths":[".claude/settings.local.json"]}\n'
+    exit 0
+    ;;
+esac
+exit 0
+`
+		if err := os.WriteFile(fakeGS, []byte(gsScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fakeAgy := filepath.Join(dir, "agy")
+		agyScript := `#!/bin/sh
+set -eu
+echo '{"event":"result","result":{"status":"SUCCESS","response":"Audit found no issues."}}'
+exit 0
+`
+		if err := os.WriteFile(fakeAgy, []byte(agyScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+			RunID:            "arun_setup_baseline",
+			Slice:            "gitslice/home",
+			Harness:          "agy",
+			EnabledHarnesses: []string{"agy"},
+			GSToken:          "gsk_test",
+			ServerAddr:       "127.0.0.1:50051",
+			GSBin:            fakeGS,
+			BinOverrides:     map[string]string{"agy": fakeAgy},
+		})
+		if res.Err != nil || res.ExitCode != 0 {
+			t.Fatalf("expected baseline agent-setup file to be ignored, got %+v", res)
+		}
+		if res.Outputs["uncommitted_changes"] != "" {
+			t.Fatalf("expected no uncommitted_changes output for baseline file, got %+v", res.Outputs)
+		}
+	})
+}
+
+func TestDetectHarnessIdleWaitIgnoresJSONAndDetectsPlainLine(t *testing.T) {
+	plain := "root agent idle; waiting for 1 background task(s) to finish"
+	if got := DetectHarnessIdleWait("agy", plain); got != plain {
+		t.Fatalf("DetectHarnessIdleWait(plain) = %q, want %q", got, plain)
+	}
+	if got := DetectHarnessIdleWait("claude", plain); got != "" {
+		t.Fatalf("DetectHarnessIdleWait(claude) = %q, want empty", got)
+	}
+	toolLine := `{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_info":{"output":"root agent idle; waiting for 1 background task(s) to finish"}}}`
+	if got := DetectHarnessIdleWait("agy", toolLine); got != "" {
+		t.Fatalf("DetectHarnessIdleWait(tool json) = %q, want empty", got)
+	}
+	resultLine := `{"event":"result","result":{"status":"SUCCESS","response":"Audited issue #11 ('root agent idle; waiting for 1 background task(s) to finish')."}}`
+	if got := DetectHarnessIdleWait("agy", resultLine); got != "" {
+		t.Fatalf("DetectHarnessIdleWait(result json) = %q, want empty", got)
+	}
+}

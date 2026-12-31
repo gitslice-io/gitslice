@@ -214,12 +214,14 @@ func (d Deps) withExcludePatterns(raw []string) (Deps, error) {
 	return d, nil
 }
 
-func envBoolTruthy(raw string) bool {
+func parseEnvBool(raw string) (val, ok bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "1", "true", "yes", "on":
-		return true
+		return true, true
+	case "0", "false", "no", "off":
+		return false, true
 	default:
-		return false
+		return false, false
 	}
 }
 
@@ -233,7 +235,13 @@ func (d Deps) resolveEffectiveLocalCI(cfg workspace.UserConfig, submitEnabled bo
 	if d.LocalCI {
 		return true, false, false
 	}
-	if cfg.LocalCIEnabled() || envBoolTruthy(os.Getenv("GITSLICE_LOCAL_CI")) {
+	if envVal, envSet := parseEnvBool(os.Getenv("GITSLICE_LOCAL_CI")); envSet {
+		if envVal {
+			return true, false, true
+		}
+		return false, true, false
+	}
+	if cfg.LocalCIEnabled() {
 		return true, false, true
 	}
 	if submitEnabled || d.SkipLocalCIByDefault {

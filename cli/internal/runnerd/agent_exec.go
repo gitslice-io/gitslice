@@ -161,7 +161,8 @@ func ExecuteAgentJob(ctx context.Context, opts AgentExecOptions) AgentExecResult
 	defer cancel()
 
 	// Hydrate disposable workspace on the host if a target slice is specified.
-	if err := hydrateAgentWorkspace(runCtx, opts, ws, harness, sandbox, baseEnv, masker); err != nil {
+	baselineDirty, err := hydrateAgentWorkspace(runCtx, opts, ws, harness, sandbox, baseEnv, masker)
+	if err != nil {
 		return AgentExecResult{Harness: harness, Sandbox: sandbox, ExitCode: 1, Err: err}
 	}
 
@@ -202,7 +203,7 @@ func ExecuteAgentJob(ctx context.Context, opts AgentExecOptions) AgentExecResult
 		cmd.Env = baseEnv
 	}
 
-	return runAgentCommand(ctx, runCtx, cmd, stdin, cleanupContainer, harness, sandbox, timeout, opts, ws.workDir, baseEnv, masker)
+	return runAgentCommand(ctx, runCtx, cmd, stdin, cleanupContainer, harness, sandbox, timeout, opts, ws.workDir, baseEnv, baselineDirty, masker)
 }
 
 func runAgentCommand(
@@ -217,6 +218,7 @@ func runAgentCommand(
 	opts AgentExecOptions,
 	workDir string,
 	baseEnv []string,
+	baselineDirty map[string]struct{},
 	masker *agentLogMasker,
 ) AgentExecResult {
 	if stdin != nil {
@@ -280,15 +282,27 @@ func runAgentCommand(
 		abortMu.Unlock()
 	}
 
+	var idleWaitMu sync.Mutex
+	capturedIdleWait := ""
+	recordIdleWait := func(reason string) {
+		reason = strings.TrimSpace(reason)
+		if reason == "" {
+			return
+		}
+		idleWaitMu.Lock()
+		capturedIdleWait = reason
+		idleWaitMu.Unlock()
+	}
+
 	var streamWG sync.WaitGroup
 	streamWG.Add(2)
 	go func() {
 		defer streamWG.Done()
-		streamHarnessOutput(stdoutPipe, harness, "stdout", masker.emit, recordSessionID, recordAbort)
+		streamHarnessOutput(stdoutPipe, harness, "stdout", masker.emit, recordSessionID, recordAbort, recordIdleWait)
 	}()
 	go func() {
 		defer streamWG.Done()
-		streamHarnessOutput(stderrPipe, harness, "stderr", masker.emit, nil, recordAbort)
+		streamHarnessOutput(stderrPipe, harness, "stderr", masker.emit, nil, recordAbort, recordIdleWait)
 	}()
 
 	streamWG.Wait()
@@ -339,12 +353,48 @@ func runAgentCommand(
 		if sandbox != AgentSandboxContainer {
 			attachAutomationTranscriptIfMissing(opts, workDir, baseEnv, harness, capturedSessionID, csID, masker)
 		}
+	} else if res.Err == nil {
+		// No changeset was created before exit 0. Inspect the disposable
+		// workspace before cleanup so uncommitted edits and premature headless
+		// idle-wait exits are surfaced instead of silently discarded.
+		uncommittedPaths, uncommittedCount := filterBaselineUncommittedEdits(
+			workDir,
+			baselineDirty,
+			func() ([]string, int) {
+				return detectWorkspaceUncommittedEdits(opts, workDir, baseEnv, masker)
+			},
+		)
+		if uncommittedCount > 0 {
+			res.Outputs["uncommitted_changes"] = fmt.Sprintf("%d", uncommittedCount)
+			if len(uncommittedPaths) > 0 {
+				res.Outputs["uncommitted_paths"] = formatUncommittedPaths(uncommittedPaths, 20)
+			}
+			preview := formatUncommittedPaths(uncommittedPaths, 10)
+			if preview == "" {
+				preview = fmt.Sprintf("%d file(s)", uncommittedCount)
+			}
+			res.ExitCode = 1
+			res.Outputs["exit_code"] = "1"
+			if capturedIdleWait != "" {
+				maskedIdle := masker.mask(capturedIdleWait)
+				res.Outputs["idle_wait_detected"] = maskedIdle
+				res.Err = fmt.Errorf("agent %s exited prematurely after idle wait (%s) with %d uncommitted edit(s) and no changeset (%s)", harness, maskedIdle, uncommittedCount, preview)
+				masker.emit("stderr", fmt.Sprintf("[runner] marking run failed despite exit code 0: agent exited prematurely after idle wait (%s) with %d uncommitted edit(s) and no changeset: %s", maskedIdle, uncommittedCount, formatUncommittedPaths(uncommittedPaths, 20)))
+			} else {
+				res.Err = fmt.Errorf("agent %s exited 0 with %d uncommitted edit(s) and no changeset (%s)", harness, uncommittedCount, preview)
+				masker.emit("stderr", fmt.Sprintf("[runner] marking run failed despite exit code 0: agent left %d uncommitted edit(s) in disposable workspace with no changeset (changes would be discarded): %s", uncommittedCount, formatUncommittedPaths(uncommittedPaths, 20)))
+			}
+		} else if capturedIdleWait != "" {
+			maskedIdle := masker.mask(capturedIdleWait)
+			res.Outputs["idle_wait_detected"] = maskedIdle
+			masker.emit("stderr", fmt.Sprintf("[runner] warning: agent exited 0 with no changeset after reporting idle wait: %s", maskedIdle))
+		}
 	}
 
 	return res
 }
 
-func streamHarnessOutput(r io.Reader, harness, stream string, emit func(stream, line string), onSessionID func(string), onAbort func(string)) {
+func streamHarnessOutput(r io.Reader, harness, stream string, emit func(stream, line string), onSessionID func(string), onAbort func(string), onIdleWait func(string)) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	formatter := NewHarnessStreamFormatter(harness)
@@ -358,6 +408,11 @@ func streamHarnessOutput(r io.Reader, harness, stream string, emit func(stream, 
 		if onAbort != nil {
 			if abortReason := DetectHarnessAbortError(harness, raw); abortReason != "" {
 				onAbort(abortReason)
+			}
+		}
+		if onIdleWait != nil {
+			if idleReason := DetectHarnessIdleWait(harness, raw); idleReason != "" {
+				onIdleWait(idleReason)
 			}
 		}
 		for _, line := range formatter.FormatLine(raw) {
@@ -453,4 +508,87 @@ func detectWorkspaceChangesetID(workDir string) string {
 		}
 	}
 	return ""
+}
+
+func detectWorkspaceUncommittedEdits(opts AgentExecOptions, workDir string, baseEnv []string, masker *agentLogMasker) ([]string, int) {
+	if _, err := os.Stat(filepath.Join(workDir, ".gs", "slice.json")); err != nil {
+		return nil, 0
+	}
+	gsBin := resolveGSBinary(opts.GSBin)
+	if gsBin == "" {
+		return nil, 0
+	}
+	statusCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	args := []string{"status", "--local", "--json"}
+	if opts.Insecure {
+		args = append([]string{"--insecure"}, args...)
+	}
+	cmd := exec.CommandContext(statusCtx, gsBin, args...)
+	cmd.Dir = workDir
+	cmd.Env = bootstrapGSEnv(baseEnv)
+	out, err := cmd.Output()
+	if err != nil {
+		if masker != nil {
+			masker.emit("stderr", fmt.Sprintf("[runner] post-run uncommitted edit check skipped: %v", err))
+		}
+		return nil, 0
+	}
+	var st struct {
+		ChangedPathCount int      `json:"changed_path_count"`
+		ChangedPaths     []string `json:"changed_paths"`
+	}
+	if err := json.Unmarshal(out, &st); err != nil {
+		return nil, 0
+	}
+	seen := make(map[string]struct{}, len(st.ChangedPaths))
+	paths := make([]string, 0, len(st.ChangedPaths))
+	for _, raw := range st.ChangedPaths {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		paths = append(paths, p)
+	}
+	count := st.ChangedPathCount
+	if len(paths) > count {
+		count = len(paths)
+	}
+	return paths, count
+}
+
+func filterBaselineUncommittedEdits(workDir string, baselineDirty map[string]struct{}, detect func() ([]string, int)) ([]string, int) {
+	if _, err := os.Stat(filepath.Join(workDir, ".gs", "slice.json")); err != nil {
+		return nil, 0
+	}
+	paths, count := detect()
+	if len(baselineDirty) == 0 {
+		return paths, count
+	}
+	if len(paths) == 0 {
+		return nil, count
+	}
+	filtered := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if _, ok := baselineDirty[p]; ok {
+			continue
+		}
+		filtered = append(filtered, p)
+	}
+	return filtered, len(filtered)
+}
+
+func formatUncommittedPaths(paths []string, maxPaths int) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	if maxPaths <= 0 || len(paths) <= maxPaths {
+		return strings.Join(paths, ", ")
+	}
+	return fmt.Sprintf("%s (+%d more)", strings.Join(paths[:maxPaths], ", "), len(paths)-maxPaths)
 }
