@@ -1651,3 +1651,23 @@ func TestDetectHarnessIdleWaitIgnoresJSONAndDetectsPlainLine(t *testing.T) {
 		t.Fatalf("DetectHarnessIdleWait(result json) = %q, want empty", got)
 	}
 }
+
+func TestExecuteAgentJobFailsFastWhenEphemeralTokenMissing(t *testing.T) {
+	var logs []string
+	res := ExecuteAgentJob(context.Background(), AgentExecOptions{
+		RunID:            "wrun_missing_ephemeral_tok",
+		Harness:          "agy",
+		EnabledHarnesses: []string{"agy"},
+		Slice:            "acme/app",
+		GSToken:          "",
+		ServerAddr:       "127.0.0.1:50051",
+		GSBin:            "/nonexistent/gs-should-not-be-invoked",
+		BinOverrides:     map[string]string{"agy": "/nonexistent/agy-should-not-be-invoked"},
+		OnLogLine: func(_ string, line string) {
+			logs = append(logs, line)
+		},
+	})
+	if res.Err == nil || !strings.Contains(res.Err.Error(), "missing ephemeral GS token") {
+		t.Fatalf("expected fail-fast missing ephemeral GS token error, got %+v (logs=%v)", res, logs)
+	}
+}

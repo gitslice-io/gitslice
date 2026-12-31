@@ -108,6 +108,11 @@ func hydrateAgentWorkspace(
 	if opts.SkipWorkspaceInit || strings.TrimSpace(opts.Slice) == "" || gsBin == "" {
 		return nil, nil
 	}
+	if strings.TrimSpace(opts.GSToken) == "" {
+		msg := fmt.Sprintf("missing ephemeral GS token in agent assignment for %s (cannot initialize workspace)", opts.Slice)
+		masker.emit("stderr", "[runner] "+msg)
+		return nil, fmt.Errorf("%s", msg)
+	}
 
 	pinnedCommit := strings.TrimSpace(opts.PinnedCommitID)
 	if pinnedCommit != "" {
