@@ -23,7 +23,10 @@ import (
 // hosted (Cloudflare workflow-dispatch), runner (unified RunnerService push / Doorbell),
 // or server (outbound HTTP / multi-step pipeline coordinator).
 func (e *WorkflowEngine) DispatchRun(ctx context.Context, run storage.WorkflowRunRecord) error {
-	if e == nil || e.stores.Workflows == nil || run.Phase != "queued" {
+	if e == nil || e.stores.Workflows == nil || run.Phase != "queued" || run.SupersededByRunID != "" {
+		return nil
+	}
+	if run.NextAttemptAt != nil && run.NextAttemptAt.After(time.Now().UTC()) {
 		return nil
 	}
 	switch run.ExecutionTarget {

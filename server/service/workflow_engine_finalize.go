@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -38,10 +39,28 @@ func (e *WorkflowEngine) OnRunFinalized(ctx context.Context, run storage.Workflo
 	var wf workflowspec.CompiledWorkflow
 	hasSpec := false
 	if invErr == nil {
+		// Guard against stale or duplicate finalization callbacks for a root run
+		// that was already superseded by a newer attempt or manual rerun.
+		if run.IsRoot && inv.CurrentRunID != "" && inv.CurrentRunID != run.ID {
+			return
+		}
 		if rev, rerr := e.stores.Workflows.GetRevision(ctx, inv.RevisionDigest); rerr == nil {
 			if json.Unmarshal([]byte(rev.CompiledSpecJSON), &wf) == nil {
 				hasSpec = true
 			}
+		}
+	}
+	if run.ParentRunID != "" {
+		if latest, lerr := e.stores.Workflows.GetRun(ctx, run.ID); lerr == nil && latest.SupersededByRunID != "" {
+			return
+		}
+	}
+
+	// 0. Schedule bounded automatic retry on retryable infra/timeout/network failures
+	// before recording terminal check verdicts or finalizing the invocation/pipeline.
+	if hasSpec && invErr == nil {
+		if retried, superseded := e.tryScheduleAutoRetry(ctx, run, inv, wf); retried || superseded {
+			return
 		}
 	}
 
@@ -259,6 +278,9 @@ func (e *WorkflowEngine) advancePipelineOnChildComplete(ctx context.Context, chi
 	finalConclusion := "success"
 	children, _ := e.stores.Workflows.ListChildRuns(ctx, parent.ID)
 	for _, ch := range children {
+		if ch.SupersededByRunID != "" {
+			continue
+		}
 		if ch.Conclusion != "success" && ch.Conclusion != "skipped" {
 			finalConclusion = ch.Conclusion
 			break
@@ -319,5 +341,236 @@ func (e *WorkflowEngine) notifyRunCanceled(ctx context.Context, account, runID, 
 	e.mu.RUnlock()
 	if rsvc != nil {
 		rsvc.NotifyCancelWorkflowRun(ctx, account, runID, 0, reason)
+	}
+}
+
+func (e *WorkflowEngine) tryScheduleAutoRetry(ctx context.Context, run storage.WorkflowRunRecord, inv storage.WorkflowInvocationRecord, wf workflowspec.CompiledWorkflow) (retried bool, superseded bool) {
+	if run.SupersededByRunID != "" {
+		return false, true
+	}
+	// Never waste capacity retrying obsolete validation subjects or closed/superseded patchsets.
+	if run.SubjectID != "" {
+		if subj, serr := e.stores.Workflows.GetValidationSubject(ctx, run.SubjectID); serr == nil && subj.Status != "" && subj.Status != "active" {
+			return false, false
+		}
+		if run.ChangesetID != "" && run.PatchsetID != "" && e.stores.Changesets != nil {
+			if cs, cerr := e.stores.Changesets.Get(ctx, run.ChangesetID); cerr == nil && cs != nil {
+				if cs.GetStatus() != "draft" {
+					return false, false
+				}
+				if curPS := cs.GetCurrentPatchsetId(); curPS != "" && curPS != run.PatchsetID {
+					return false, false
+				}
+			}
+		}
+	}
+
+	if run.ParentRunID != "" {
+		step, ok := compiledStepForRun(wf, run)
+		if !ok {
+			return false, false
+		}
+		if step.Retry.MaxAttempts <= 1 || run.Attempt >= step.Retry.MaxAttempts || inv.AttemptsUsed >= inv.MaxAttempts {
+			return false, false
+		}
+		if !shouldAutoRetryRun(step.Retry, run) {
+			return false, false
+		}
+		nextChild := e.buildRetryRunRecord(run, wf, step.ID)
+		created, err := e.stores.Workflows.RetryChildStep(ctx, run.InvocationID, run.ParentRunID, run.ID, nextChild, step.Retry.MaxAttempts)
+		if err != nil {
+			if errors.Is(err, storage.ErrConflict) || errors.Is(err, storage.ErrStaleEpoch) {
+				return false, true
+			}
+			if !errors.Is(err, storage.ErrRetryBudgetSpent) {
+				slog.WarnContext(ctx, "auto-retry child step failed", "run_id", run.ID, "parent_run_id", run.ParentRunID, "step", run.StepKey, "error", err)
+			}
+			return false, false
+		}
+		e.scheduleRetryDispatch(ctx, created)
+		return true, false
+	}
+
+	if inv.MaxAttempts <= 1 || inv.AttemptsUsed >= inv.MaxAttempts {
+		return false, false
+	}
+	if !shouldAutoRetryRun(wf.Retry, run) {
+		return false, false
+	}
+	nextRun := e.buildRetryRunRecord(run, wf, "")
+	nextRun.RootRunID = nextRun.ID
+	created, err := e.stores.Workflows.ReplaceRootRun(ctx, run.InvocationID, run.ID, nextRun, false)
+	if err != nil {
+		if errors.Is(err, storage.ErrConflict) {
+			return false, true
+		}
+		if !errors.Is(err, storage.ErrRetryBudgetSpent) {
+			slog.WarnContext(ctx, "auto-retry root run failed", "run_id", run.ID, "invocation_id", run.InvocationID, "error", err)
+		}
+		return false, false
+	}
+	e.scheduleRetryDispatch(ctx, created)
+	return true, false
+}
+
+func compiledStepForRun(wf workflowspec.CompiledWorkflow, run storage.WorkflowRunRecord) (workflowspec.CompiledStep, bool) {
+	if run.StepIndex >= 0 && run.StepIndex < len(wf.Steps) {
+		st := wf.Steps[run.StepIndex]
+		if run.StepKey == "" || st.ID == run.StepKey {
+			return st, true
+		}
+	}
+	for _, st := range wf.Steps {
+		if st.ID == run.StepKey {
+			return st, true
+		}
+	}
+	return workflowspec.CompiledStep{}, false
+}
+
+func (e *WorkflowEngine) buildRetryRunRecord(run storage.WorkflowRunRecord, wf workflowspec.CompiledWorkflow, stepKey string) storage.WorkflowRunRecord {
+	nextID, _ := objectid.RandomID("wrun")
+	now := time.Now().UTC()
+	backoff := e.retryBackoff(run.Attempt)
+	var nextAttemptAt *time.Time
+	deadlineBase := now
+	if backoff > 0 {
+		t := now.Add(backoff)
+		nextAttemptAt = &t
+		deadlineBase = t
+	}
+	deadline := queuedRunDeadline(deadlineBase, workflowRunExecutionTimeout(wf, stepKey))
+
+	next := run
+	next.ID = nextID
+	next.Attempt = run.Attempt + 1
+	next.ExecutionEpoch = 1
+	next.RerunOf = run.ID
+	next.SupersededByRunID = ""
+	next.Phase = "queued"
+	next.WaitingReason = "none"
+	next.Conclusion = "none"
+	next.Reason = "none"
+	next.ErrorMessage = ""
+	next.ResponseStatus = 0
+	next.QueueReason = ""
+	next.AssignedRunnerID = ""
+	next.StateJSON = ""
+	next.CallbackTokenHash = ""
+	next.ExitCode = nil
+	next.MetricsJSON = "{}"
+	next.DetailsURL = ""
+	next.LogObjectKey = ""
+	next.LogArchivedSeq = 0
+	next.MinRetainedSeq = 0
+	next.NextAttemptAt = nextAttemptAt
+	next.Deadline = &deadline
+	next.StartedAt = nil
+	next.FinishedAt = nil
+	next.CreatedAt = now
+	next.UpdatedAt = now
+	return next
+}
+
+func (e *WorkflowEngine) scheduleRetryDispatch(ctx context.Context, created storage.WorkflowRunRecord) {
+	e.notifyRunUpdated(ctx, created)
+	if e.opts.Watch != nil && created.ChangesetID != "" {
+		e.opts.Watch.NotifyChangeset(ctx, created.ChangesetID, "check.updated")
+	}
+	if created.NextAttemptAt != nil && created.NextAttemptAt.After(time.Now().UTC()) {
+		wakeAt := created.NextAttemptAt.UTC()
+		pendingSeq, _ := e.preArmAlarm(ctx, wakeAt)
+		e.resolveAlarm(ctx, pendingSeq, true, wakeAt)
+		wait := time.Until(wakeAt) + 5*time.Millisecond
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		time.AfterFunc(wait, func() {
+			if e == nil || e.stores.Workflows == nil {
+				return
+			}
+			dctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			fresh, gerr := e.stores.Workflows.GetRun(dctx, created.ID)
+			if gerr != nil || fresh.Phase != "queued" || fresh.SupersededByRunID != "" {
+				return
+			}
+			if err := e.DispatchRun(dctx, fresh); err != nil {
+				slog.WarnContext(dctx, "dispatch auto-retry workflow run failed", "run_id", fresh.ID, "workflow_id", fresh.WorkflowID, "attempt", fresh.Attempt, "error", err)
+			}
+		})
+		return
+	}
+	go func(r storage.WorkflowRunRecord) {
+		dctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := e.DispatchRun(dctx, r); err != nil {
+			slog.WarnContext(dctx, "dispatch auto-retry workflow run failed", "run_id", r.ID, "workflow_id", r.WorkflowID, "attempt", r.Attempt, "error", err)
+		}
+	}(created)
+}
+
+func shouldAutoRetryRun(policy workflowspec.RetrySpec, run storage.WorkflowRunRecord) bool {
+	if policy.MaxAttempts <= 1 || run.SupersededByRunID != "" {
+		return false
+	}
+	conclusion := strings.ToLower(strings.TrimSpace(run.Conclusion))
+	reason := strings.ToLower(strings.TrimSpace(run.Reason))
+	if conclusion != "infra_error" && conclusion != "timed_out" {
+		return false
+	}
+	if conclusion == "infra_error" && isNonRetryableInfraReason(reason) {
+		return false
+	}
+	conditions := policy.On
+	if len(conditions) == 0 {
+		conditions = []string{"infra"}
+	}
+	for _, cond := range conditions {
+		switch strings.ToLower(strings.TrimSpace(cond)) {
+		case "infra":
+			if conclusion == "infra_error" {
+				return true
+			}
+		case "timeout":
+			if conclusion == "timed_out" {
+				return true
+			}
+		case "network":
+			if conclusion == "infra_error" && isNetworkInfraReason(reason) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isNonRetryableInfraReason(reason string) bool {
+	switch reason {
+	case "config_error",
+		"hosted_unavailable",
+		"assignment_error",
+		"invalid_working_dir",
+		"invalid_build_context",
+		"missing_agent_spec",
+		"grant_required",
+		"superseded",
+		"canceled_by_user",
+		"user_canceled":
+		return true
+	default:
+		return false
+	}
+}
+
+func isNetworkInfraReason(reason string) bool {
+	switch reason {
+	case "checkout_error", "dial_error", "http_error", "network_error", "connection_reset":
+		return true
+	default:
+		return strings.Contains(reason, "network") ||
+			strings.Contains(reason, "http") ||
+			strings.Contains(reason, "dial") ||
+			strings.Contains(reason, "checkout")
 	}
 }

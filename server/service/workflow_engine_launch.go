@@ -239,7 +239,7 @@ func (e *WorkflowEngine) LaunchWorkflowForEvent(
 		RevisionDigest:     revDigest,
 		SubjectID:          subjectID,
 		RequirementSetID:   requirementSetID,
-		AttemptsUsed:       1,
+		AttemptsUsed:       0, // CreateRootRun atomically increments AttemptsUsed from 0 to 1.
 		MaxAttempts:        maxAttempts,
 		IsPreview:          isPreview,
 		PreviewChangesetID: previewChangesetID,

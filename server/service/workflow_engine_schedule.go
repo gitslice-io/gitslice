@@ -61,6 +61,9 @@ func (e *WorkflowEngine) HandleSchedulerTick(ctx context.Context, req workflows.
 	// 3. Advance due cron schedules deterministically.
 	e.TickSchedules(ctx)
 
+	// 3b. Dispatch due delayed retries whose next_attempt_at has elapsed.
+	e.dispatchDueRetries(ctx, now)
+
 	// 4. Recompute earliest remaining deadline.
 	if next, nerr := e.stores.Workflows.NextEarliestDeadline(ctx); nerr == nil && next != nil {
 		u := next.UTC()
@@ -69,6 +72,41 @@ func (e *WorkflowEngine) HandleSchedulerTick(ctx context.Context, req workflows.
 		resp.NextWakeAt = nil
 	}
 	return resp, nil
+}
+
+// dispatchDueRetries dispatches queued delayed retry runs whose NextAttemptAt
+// has elapsed so retries recover cleanly across restarts and scale-to-zero wakes.
+func (e *WorkflowEngine) dispatchDueRetries(ctx context.Context, now time.Time) {
+	if e == nil || e.stores.Workflows == nil {
+		return
+	}
+	if runs, err := e.stores.Workflows.ListClaimableRunnerRuns(ctx, 50); err == nil {
+		for _, r := range runs {
+			if r.NextAttemptAt != nil && !r.NextAttemptAt.After(now) {
+				_ = e.DispatchRun(ctx, r)
+			}
+		}
+	}
+	if e.HasHostedDispatcher() {
+		if runs, err := e.stores.Workflows.ListHostedDispatchableRuns(ctx, 50); err == nil {
+			for _, r := range runs {
+				if r.NextAttemptAt != nil && !r.NextAttemptAt.After(now) {
+					_ = e.DispatchRun(ctx, r)
+				}
+			}
+		}
+	}
+	if runs, _, err := e.stores.Workflows.ListRuns(ctx, storage.WorkflowRunFilter{
+		Phase:        "queued",
+		IncludeSteps: true,
+		Limit:        50,
+	}); err == nil {
+		for _, r := range runs {
+			if r.ExecutionTarget == "server" && r.SupersededByRunID == "" && r.NextAttemptAt != nil && !r.NextAttemptAt.After(now) {
+				_ = e.DispatchRun(ctx, r)
+			}
+		}
+	}
 }
 
 // TickSchedules claims and fires due cron schedules with schedule-generation dedupe keys.

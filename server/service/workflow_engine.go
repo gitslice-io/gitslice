@@ -22,12 +22,14 @@ const (
 	WorkflowProjectorName    = "workflows_v2"
 	workflowProjectorVersion = 3
 
-	defaultDispatchTTL     = 90 * time.Second
-	defaultHostedLeaseTTL  = 20 * time.Minute
-	defaultRunnerLeaseTTL  = 3 * time.Minute
-	defaultPendingHoldDur  = 30 * time.Second
-	defaultCallbackTimeout = 24 * time.Hour
-	defaultQueueWaitTTL    = 2 * time.Hour
+	defaultDispatchTTL      = 90 * time.Second
+	defaultHostedLeaseTTL   = 20 * time.Minute
+	defaultRunnerLeaseTTL   = 3 * time.Minute
+	defaultPendingHoldDur   = 30 * time.Second
+	defaultCallbackTimeout  = 24 * time.Hour
+	defaultQueueWaitTTL     = 2 * time.Hour
+	defaultRetryBaseBackoff = 5 * time.Second
+	defaultRetryMaxBackoff  = 60 * time.Second
 )
 
 // queuedRunDeadline computes the initial deadline for a newly queued run so
@@ -55,6 +57,40 @@ func workflowRunExecutionTimeout(wf workflowspec.CompiledWorkflow, stepKey strin
 		return time.Duration(wf.TimeoutMS) * time.Millisecond
 	}
 	return workflowspec.DefaultTimeout
+}
+
+// retryBackoff returns the bounded exponential backoff delay before dispatching
+// the next automatic retry attempt after failedAttempt (1-indexed).
+func (e *WorkflowEngine) retryBackoff(failedAttempt int) time.Duration {
+	var base, maxBackoff time.Duration
+	if e != nil {
+		base = e.opts.RetryBaseBackoff
+		maxBackoff = e.opts.RetryMaxBackoff
+	}
+	if base < 0 {
+		return 0
+	}
+	if base == 0 {
+		base = defaultRetryBaseBackoff
+	}
+	if maxBackoff <= 0 {
+		maxBackoff = defaultRetryMaxBackoff
+	}
+	if maxBackoff < base {
+		maxBackoff = base
+	}
+	shift := failedAttempt - 1
+	if shift < 0 {
+		shift = 0
+	}
+	if shift > 6 {
+		shift = 6
+	}
+	d := base << shift
+	if d > maxBackoff || d < 0 {
+		return maxBackoff
+	}
+	return d
 }
 
 // WorkflowEngineStores holds persistence dependencies for WorkflowEngine.
@@ -86,6 +122,8 @@ type WorkflowEngineOptions struct {
 	Watch               *notification.WatchHub
 	EmitEvent           func(ctx context.Context, ev storage.Event) error
 	NudgeDispatcher     func()
+	RetryBaseBackoff    time.Duration
+	RetryMaxBackoff     time.Duration
 }
 
 // WorkflowEngine orchestrates Gitslice v2 workflows, check requirement sets,

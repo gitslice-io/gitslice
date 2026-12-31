@@ -335,6 +335,9 @@ func (s *RunnerService) tryAssignQueuedRunLocal(ctx context.Context, run storage
 	if s == nil || s.hub == nil || s.Runners == nil || s.Workflows == nil || run.ExecutionTarget != "runner" {
 		return false
 	}
+	if run.SupersededByRunID != "" || (run.NextAttemptAt != nil && run.NextAttemptAt.After(time.Now().UTC())) {
+		return false
+	}
 	onlineIDs := s.hub.OnlineDaemonIDs()
 	if len(onlineIDs) == 0 {
 		return false

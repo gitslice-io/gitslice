@@ -1773,6 +1773,8 @@ checks:
     required: true
     paths: ["**/*.go"]
     runs_on: pool
+    retry:
+      max_attempts: 1
     container:
       image: alpine
     run: "echo ok"

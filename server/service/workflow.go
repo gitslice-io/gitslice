@@ -1011,17 +1011,24 @@ func (s *WorkflowService) RerunRun(ctx context.Context, req *corev1.RerunRunRequ
 	nextID, _ := objectid.RandomID("wrun")
 	now := time.Now().UTC()
 	var wf workflowspec.CompiledWorkflow
-	if inv, ierr := s.Workflows.GetInvocation(ctx, run.InvocationID); ierr == nil {
+	inv, invErr := s.Workflows.GetInvocation(ctx, run.InvocationID)
+	if invErr == nil {
 		if rev, rerr := s.Workflows.GetRevision(ctx, inv.RevisionDigest); rerr == nil {
 			_ = json.Unmarshal([]byte(rev.CompiledSpecJSON), &wf)
 		}
 	}
 	deadline := queuedRunDeadline(now, workflowRunExecutionTimeout(wf, strings.TrimSpace(req.GetStepKey())))
-	nextRun := run
+	expectedRoot := run
+	if strings.TrimSpace(req.GetStepKey()) == "" && invErr == nil && inv.CurrentRunID != "" && inv.CurrentRunID != run.ID {
+		if cur, cerr := s.Workflows.GetRun(ctx, inv.CurrentRunID); cerr == nil {
+			expectedRoot = cur
+		}
+	}
+	nextRun := expectedRoot
 	nextRun.ID = nextID
-	nextRun.Attempt = run.Attempt + 1
+	nextRun.Attempt = expectedRoot.Attempt + 1
 	nextRun.ExecutionEpoch = 1
-	nextRun.RerunOf = run.ID
+	nextRun.RerunOf = expectedRoot.ID
 	nextRun.SupersededByRunID = ""
 	nextRun.Phase = "queued"
 	nextRun.WaitingReason = ""
@@ -1029,10 +1036,17 @@ func (s *WorkflowService) RerunRun(ctx context.Context, req *corev1.RerunRunRequ
 	nextRun.Reason = ""
 	nextRun.ErrorMessage = ""
 	nextRun.ResponseStatus = 0
+	nextRun.QueueReason = ""
 	nextRun.AssignedRunnerID = ""
+	nextRun.StateJSON = ""
+	nextRun.CallbackTokenHash = ""
 	nextRun.ExitCode = nil
 	nextRun.MetricsJSON = "{}"
 	nextRun.DetailsURL = ""
+	nextRun.LogObjectKey = ""
+	nextRun.LogArchivedSeq = 0
+	nextRun.MinRetainedSeq = 0
+	nextRun.NextAttemptAt = nil
 	nextRun.Deadline = &deadline
 	nextRun.StartedAt = nil
 	nextRun.FinishedAt = nil
@@ -1068,10 +1082,17 @@ func (s *WorkflowService) RerunRun(ctx context.Context, req *corev1.RerunRunRequ
 		nextChild.Reason = ""
 		nextChild.ErrorMessage = ""
 		nextChild.ResponseStatus = 0
+		nextChild.QueueReason = ""
 		nextChild.AssignedRunnerID = ""
+		nextChild.StateJSON = ""
+		nextChild.CallbackTokenHash = ""
 		nextChild.ExitCode = nil
 		nextChild.MetricsJSON = "{}"
 		nextChild.DetailsURL = ""
+		nextChild.LogObjectKey = ""
+		nextChild.LogArchivedSeq = 0
+		nextChild.MinRetainedSeq = 0
+		nextChild.NextAttemptAt = nil
 		nextChild.Deadline = &deadline
 		nextChild.StartedAt = nil
 		nextChild.FinishedAt = nil
@@ -1083,7 +1104,7 @@ func (s *WorkflowService) RerunRun(ctx context.Context, req *corev1.RerunRunRequ
 		}
 	} else {
 		nextRun.RootRunID = nextID
-		created, err = s.Workflows.ReplaceRootRun(ctx, run.InvocationID, run.ID, nextRun, true)
+		created, err = s.Workflows.ReplaceRootRun(ctx, run.InvocationID, expectedRoot.ID, nextRun, true)
 		if err != nil {
 			return nil, grpcError(err)
 		}
