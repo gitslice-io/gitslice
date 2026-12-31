@@ -3,9 +3,12 @@ name: GS Runner Cross-OS
 on:
   pull_request:
     paths:
-      - "cli/**"
-      - "contracts/workflowspec/**"
-      - "contracts/configvalidate/**"
+      - "cli/**/*.go"
+      - "cli/**/*.mjs"
+      - "cli/go.mod"
+      - "cli/go.sum"
+      - "contracts/workflowspec/**/*.go"
+      - "contracts/configvalidate/**/*.go"
       - "go.mod"
       - "go.sum"
       - ".github/workflows/runner-cross-os.yml"
@@ -14,9 +17,12 @@ on:
       - main
       - "gitslice/cs-*"
     paths:
-      - "cli/**"
-      - "contracts/workflowspec/**"
-      - "contracts/configvalidate/**"
+      - "cli/**/*.go"
+      - "cli/**/*.mjs"
+      - "cli/go.mod"
+      - "cli/go.sum"
+      - "contracts/workflowspec/**/*.go"
+      - "contracts/configvalidate/**/*.go"
       - "go.mod"
       - "go.sum"
       - ".github/workflows/runner-cross-os.yml"

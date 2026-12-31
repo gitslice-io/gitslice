@@ -7,9 +7,12 @@ on:
   changeset.mirrored:
     mirror_required: true
 paths:
-  - "cli/**"
-  - "contracts/workflowspec/**"
-  - "contracts/configvalidate/**"
+  - "cli/**/*.go"
+  - "cli/**/*.mjs"
+  - "cli/go.mod"
+  - "cli/go.sum"
+  - "contracts/workflowspec/**/*.go"
+  - "contracts/configvalidate/**/*.go"
   - "go.mod"
   - "go.sum"
   - ".github/workflows/runner-cross-os.yml"

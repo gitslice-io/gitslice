@@ -58,7 +58,7 @@ hooks:
   - name: cli-doc-parity
     events: [pre-create, pre-modify]
     paths:
-      - "cli/**"
+      - "cli/**/*.go"
     run: "(cd cli && GOWORK=off go test -count=1 . -run ^TestPublicCommandsAreDocumentedInCLIReference$)"
     timeout: "60s"
 
@@ -204,12 +204,12 @@ checks:
 
   e2e-mysql:
     description: "MySQL 8.0 storage migration, conformance, workflow acceptance, and extended store tests"
-    paths: ["server/postgres/**", "server/internal/sqldb/**", "server/internal/workflows/**", "server/storage/**", "server/service/**", "server/go.mod", "server/go.sum", "go.mod", "go.sum"]
+    paths: ["server/postgres/**/*.go", "server/postgres/migrations/**", "server/postgres/migrations_mysql/**", "server/internal/sqldb/**/*.go", "server/internal/workflows/**/*.go", "server/storage/**/*.go", "server/service/**/*.go", "server/go.mod", "server/go.sum", "go.mod", "go.sum"]
     services: [mysql]
     run: "(cd server && GITSLICE_TEST_MYSQL_URL=mysql://root:gitslice@mysql:3306/gitslice_test GOWORK=off go test -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL|MySQL$')"
 
   e2e-tidb:
     description: "TiDB storage migration, conformance, workflow acceptance, and extended store tests"
-    paths: ["server/postgres/**", "server/internal/sqldb/**", "server/internal/workflows/**", "server/storage/**", "server/service/**", "server/go.mod", "server/go.sum", "go.mod", "go.sum"]
+    paths: ["server/postgres/**/*.go", "server/postgres/migrations/**", "server/postgres/migrations_mysql/**", "server/internal/sqldb/**/*.go", "server/internal/workflows/**/*.go", "server/storage/**/*.go", "server/service/**/*.go", "server/go.mod", "server/go.sum", "go.mod", "go.sum"]
     services: [tidb]
     run: "(cd server && GITSLICE_TEST_MYSQL_URL=tidb://root@tidb:4000/test GOWORK=off go test -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL|MySQL$')"

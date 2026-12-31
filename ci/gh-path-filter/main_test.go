@@ -43,6 +43,16 @@ func TestEvaluateJobsSyncedWithProtoChecks(t *testing.T) {
 			want:  nil,
 		},
 		{
+			name:  "cli and postgres AGENTS.md docs do not trigger Go or DB CI",
+			files: []string{"cli/AGENTS.md", "cli/README.md", "server/postgres/AGENTS.md"},
+			want:  nil,
+		},
+		{
+			name:  "sql migration still triggers postgres mysql and tidb",
+			files: []string{"server/postgres/migrations/0120_workflows_v2_column_widths.sql"},
+			want:  []string{"go", "mysql", "postgres", "tidb"},
+		},
+		{
 			name:  "go cli only",
 			files: []string{"cli/commands_workspace.go"},
 			want:  []string{"go", "postgres"},
