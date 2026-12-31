@@ -240,8 +240,12 @@ func removeFileWritable(p string) error {
 		return nil
 	}
 	parent := filepath.Dir(p)
-	_ = os.Chmod(parent, 0o700)
-	_ = os.Chmod(p, 0o600)
+	if info, err := os.Lstat(parent); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
+		_ = os.Chmod(parent, 0o700)
+	}
+	if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
+		_ = os.Chmod(p, 0o600)
+	}
 	err := os.Remove(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -249,22 +253,65 @@ func removeFileWritable(p string) error {
 	return err
 }
 
-func removeAllWritable(root string) error {
+// RemoveAllWritable removes root and any owned children even when subdirectories
+// or files are read-only (such as Go module cache trees). It never follows
+// symbolic links or modifies external targets.
+func RemoveAllWritable(root string) error {
+	if strings.TrimSpace(root) == "" {
+		return nil
+	}
+	info, err := os.Lstat(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if rmErr := os.Remove(root); rmErr == nil || errors.Is(rmErr, os.ErrNotExist) {
+			return nil
+		} else {
+			return rmErr
+		}
+	}
 	if err := os.RemoveAll(root); err == nil {
 		return nil
 	}
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			_ = os.Chmod(p, 0o700)
-		} else {
-			_ = os.Chmod(p, 0o600)
-		}
+	info, lerr := os.Lstat(root)
+	if errors.Is(lerr, os.ErrNotExist) {
 		return nil
-	})
-	return os.RemoveAll(root)
+	}
+	if lerr == nil {
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			if rmErr := os.Remove(root); rmErr == nil || errors.Is(rmErr, os.ErrNotExist) {
+				return nil
+			} else {
+				return rmErr
+			}
+		case info.IsDir():
+			_ = os.Chmod(root, 0o700)
+			_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+				if d != nil && d.Type()&fs.ModeSymlink != 0 {
+					return nil
+				}
+				linfo, statErr := os.Lstat(p)
+				if statErr != nil || linfo.Mode()&os.ModeSymlink != 0 {
+					return nil
+				}
+				if linfo.IsDir() {
+					_ = os.Chmod(p, 0o700)
+				} else if linfo.Mode().IsRegular() {
+					_ = os.Chmod(p, 0o600)
+				}
+				return nil
+			})
+		case info.Mode().IsRegular():
+			_ = os.Chmod(root, 0o600)
+		}
+	}
+	err = os.RemoveAll(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 var pidTaggedTempPrefixes = []string{
@@ -316,7 +363,7 @@ func CleanupOrphanedTempDirs(tempRoot string, legacyMaxAge time.Duration) int {
 			if pid == selfPID || pidAliveFunc(pid) {
 				continue
 			}
-			if removeAllWritable(filepath.Join(tempRoot, name)) == nil {
+			if RemoveAllWritable(filepath.Join(tempRoot, name)) == nil {
 				removed++
 			}
 			continue
@@ -340,7 +387,7 @@ func CleanupOrphanedTempDirs(tempRoot string, legacyMaxAge time.Duration) int {
 		if maxAge > 0 && now.Sub(info.ModTime()) < maxAge {
 			continue
 		}
-		if removeAllWritable(filepath.Join(tempRoot, name)) == nil {
+		if RemoveAllWritable(filepath.Join(tempRoot, name)) == nil {
 			removed++
 		}
 	}

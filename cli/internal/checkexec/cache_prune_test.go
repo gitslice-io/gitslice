@@ -88,7 +88,7 @@ func TestPruneCheckCacheEvictsOldestFilesAndPreservesMetadataAndRecent(t *testin
 	_ = os.Chmod(oldDir, 0o555)
 	_ = os.Chtimes(oldDir, oldTime, oldTime)
 	defer func() {
-		_ = removeAllWritable(bucket)
+		_ = RemoveAllWritable(bucket)
 	}()
 
 	// Cap at 5000 bytes: oldest + middle (8192 bytes) should be evicted,
@@ -584,5 +584,164 @@ exit 1
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("removed agent sandbox images = %v, want %v", got, want)
+	}
+}
+
+func TestRemoveAllWritableReadOnlyGoModTree(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "gs-check-home-gomod")
+	modDir := filepath.Join(root, ".cache", "gitslice-deploy", "go-mod", "example.com", "dep@v1.2.3")
+	nestedDir := filepath.Join(modDir, "internal")
+	lockedDir := filepath.Join(root, "locked-dir")
+	for _, d := range []string{nestedDir, lockedDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	goModFile := filepath.Join(modDir, "go.mod")
+	srcFile := filepath.Join(nestedDir, "dep.go")
+	lockedFile := filepath.Join(lockedDir, "secret.txt")
+	for _, f := range []string{goModFile, srcFile, lockedFile} {
+		if err := os.WriteFile(f, []byte("module example.com/dep\n"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(nestedDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(modDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lockedDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(lockedDir, 0o700)
+		_ = os.Chmod(modDir, 0o700)
+		_ = os.Chmod(nestedDir, 0o700)
+	})
+
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		if err := os.RemoveAll(root); err == nil {
+			t.Fatal("expected plain os.RemoveAll to fail on read-only Go module tree when non-root")
+		}
+	}
+
+	if err := RemoveAllWritable(root); err != nil {
+		t.Fatalf("RemoveAllWritable(%s) failed: %v", root, err)
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatalf("expected %s removed, Lstat err=%v", root, err)
+	}
+}
+
+func TestRemoveAllWritableSymlinkSafe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink and chmod semantics test requires unix")
+	}
+
+	base := t.TempDir()
+	extDir := filepath.Join(base, "external-dir")
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	extDirFile := filepath.Join(extDir, "inside.txt")
+	if err := os.WriteFile(extDirFile, []byte("preserve-dir"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	extFile := filepath.Join(base, "external.txt")
+	if err := os.WriteFile(extFile, []byte("preserve-file"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(extDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(extDir, 0o755)
+		_ = os.Chmod(extDirFile, 0o644)
+		_ = os.Chmod(extFile, 0o644)
+	})
+
+	// 1. Directory containing read-only subdir + symlinks to external file, external dir, and dangling target.
+	root := filepath.Join(base, "owned-tree")
+	roSub := filepath.Join(root, "ro-sub")
+	if err := os.MkdirAll(roSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(roSub, "ro.txt"), []byte("owned"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(extFile, filepath.Join(roSub, "link-file")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(extDir, filepath.Join(roSub, "link-dir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(base, "does-not-exist"), filepath.Join(roSub, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roSub, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RemoveAllWritable(root); err != nil {
+		t.Fatalf("RemoveAllWritable(root) failed: %v", err)
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatalf("expected %s removed, err=%v", root, err)
+	}
+
+	// 2. Root itself is a symlink to external directory.
+	rootLink := filepath.Join(base, "root-symlink")
+	if err := os.Symlink(extDir, rootLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveAllWritable(rootLink); err != nil {
+		t.Fatalf("RemoveAllWritable(rootLink) failed: %v", err)
+	}
+	if _, err := os.Lstat(rootLink); !os.IsNotExist(err) {
+		t.Fatalf("expected root symlink removed, err=%v", err)
+	}
+
+	// 3. removeFileWritable on a symlink inside a read-only dir must not chmod the external target.
+	roLinkParent := filepath.Join(base, "ro-link-parent")
+	if err := os.MkdirAll(roLinkParent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fileLink := filepath.Join(roLinkParent, "ext-link")
+	if err := os.Symlink(extFile, fileLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roLinkParent, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roLinkParent, 0o755) })
+	if err := removeFileWritable(fileLink); err != nil {
+		t.Fatalf("removeFileWritable(fileLink) failed: %v", err)
+	}
+	if _, err := os.Lstat(fileLink); !os.IsNotExist(err) {
+		t.Fatalf("expected fileLink removed, err=%v", err)
+	}
+
+	// External targets must be completely untouched (contents and permissions).
+	extFileInfo, err := os.Lstat(extFile)
+	if err != nil {
+		t.Fatalf("external file missing: %v", err)
+	}
+	if got := extFileInfo.Mode().Perm(); got != 0o444 {
+		t.Fatalf("external file mode = %o, want 0444 (symlink target was modified)", got)
+	}
+	if raw, err := os.ReadFile(extFile); err != nil || string(raw) != "preserve-file" {
+		t.Fatalf("external file content = (%q, %v), want preserve-file", string(raw), err)
+	}
+
+	extDirInfo, err := os.Lstat(extDir)
+	if err != nil {
+		t.Fatalf("external dir missing: %v", err)
+	}
+	if got := extDirInfo.Mode().Perm(); got != 0o555 {
+		t.Fatalf("external dir mode = %o, want 0555 (symlink target dir was modified)", got)
+	}
+	if raw, err := os.ReadFile(extDirFile); err != nil || string(raw) != "preserve-dir" {
+		t.Fatalf("external dir file = (%q, %v), want preserve-dir", string(raw), err)
 	}
 }

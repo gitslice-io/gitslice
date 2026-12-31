@@ -74,7 +74,7 @@ func buildCachedContainerImage(ctx context.Context, spec cachedImageBuildSpec) (
 	if err != nil {
 		return 0, false, nil, fmt.Errorf("%s: %w", spec.tempErrLabel, err)
 	}
-	defer os.RemoveAll(contextDir)
+	defer func() { _ = RemoveAllWritable(contextDir) }()
 
 	dockerfileArg := filepath.Join(contextDir, "Dockerfile")
 	if spec.prepareDir != nil {

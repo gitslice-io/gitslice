@@ -195,7 +195,7 @@ func (d *Daemon) handleAssignedRun(
 		if !tempDirOwned {
 			return
 		}
-		if err := os.RemoveAll(tempDir); err != nil {
+		if err := checkexec.RemoveAllWritable(tempDir); err != nil {
 			fmt.Fprintf(d.Host.stderr(), "check workspace remove failed for %s: %v\n", tempDir, err)
 		}
 	}()
@@ -348,7 +348,7 @@ func (d *Daemon) handleAssignedRun(
 		}
 		_ = os.Chmod(checkHome, 0o700)
 		defer func() {
-			if rmErr := os.RemoveAll(checkHome); rmErr != nil {
+			if rmErr := checkexec.RemoveAllWritable(checkHome); rmErr != nil {
 				fmt.Fprintf(d.Host.stderr(), "check home remove failed for %s: %v\n", checkHome, rmErr)
 			}
 		}()
@@ -438,7 +438,7 @@ func (d *Daemon) handleAssignedRun(
 			go func() {
 				defer wbWG.Done()
 				defer func() {
-					if err := os.RemoveAll(dirToRemove); err != nil {
+					if err := checkexec.RemoveAllWritable(dirToRemove); err != nil {
 						fmt.Fprintf(d.Host.stderr(), "check workspace remove failed for %s: %v\n", dirToRemove, err)
 					}
 				}()

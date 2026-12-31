@@ -148,7 +148,11 @@ func ExecuteAgentJob(ctx context.Context, opts AgentExecOptions) AgentExecResult
 	if err != nil {
 		return AgentExecResult{Harness: harness, Sandbox: sandbox, Err: err, ExitCode: 1}
 	}
-	defer os.RemoveAll(ws.tmpDir)
+	defer func() {
+		if rmErr := checkexec.RemoveAllWritable(ws.tmpDir); rmErr != nil {
+			fmt.Fprintf(os.Stderr, "agent workspace remove failed for %s: %v\n", ws.tmpDir, rmErr)
+		}
+	}()
 
 	hostEnviron := os.Environ()
 	baseEnv := buildIsolatedAgentEnv(hostEnviron, ws.configDir, ws.eventFile, ws.promptFile, opts, harness)

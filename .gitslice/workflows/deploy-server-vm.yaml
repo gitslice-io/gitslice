@@ -21,15 +21,26 @@ bash:
   checkout: folder
   run: |
     export PATH="/usr/local/go/bin:$PATH"
-    CACHE_ROOT="${HOME:-/tmp}/.cache/gitslice-deploy"
+    if [ -n "${GITSLICE_DEPLOY_CACHE_ROOT:-}" ]; then
+      CACHE_ROOT="$GITSLICE_DEPLOY_CACHE_ROOT"
+    elif [ -d /var/lib/gitslice-deployer ] && { [ -w /var/lib/gitslice-deployer/.cache ] || [ -w /var/lib/gitslice-deployer ]; }; then
+      CACHE_ROOT="/var/lib/gitslice-deployer/.cache/gitslice-deploy"
+    else
+      CACHE_ROOT="${HOME:-/tmp}/.cache/gitslice-deploy"
+    fi
     export GOMODCACHE="$CACHE_ROOT/go-mod"
     export GOCACHE="$CACHE_ROOT/go-build"
     export GOMAXPROCS=2
     mkdir -p "$GOMODCACHE" "$GOCACHE"
+    if command -v flock >/dev/null 2>&1; then
+      exec 9>>"$CACHE_ROOT/.prune.lock"
+      flock -s 9
+    fi
     STAGE="$(mktemp -d)"
-    trap 'rm -rf "$STAGE"' EXIT
+    trap 'exec 9>&- 2>/dev/null || true; rm -rf "$STAGE"' EXIT
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -ldflags="-s -w" \
       -o "$STAGE/gitslice-server" ./cmd/gitslice-server
+    exec 9>&- 2>/dev/null || true
     chmod 0755 "$STAGE/gitslice-server"
     RELEASE_SHA="${GITSLICE_COMMIT:-}"
     if [ -z "$RELEASE_SHA" ]; then

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"gitslice.io/gitslice/cli/internal/checkexec"
 	"gitslice.io/gitslice/cli/internal/friction"
 	"gitslice.io/gitslice/cli/internal/transcripts"
 )
@@ -36,7 +37,7 @@ func prepareAgentWorkspace(opts AgentExecOptions, harness, sandbox string) (agen
 	cleanupOnErr := true
 	defer func() {
 		if cleanupOnErr {
-			_ = os.RemoveAll(tmpDir)
+			_ = checkexec.RemoveAllWritable(tmpDir)
 		}
 	}()
 
