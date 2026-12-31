@@ -2,7 +2,6 @@ package mount
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 
@@ -386,48 +385,24 @@ type withCwdApp struct {
 func (a withCwdApp) Cwd() string { return a.cwd }
 
 func translateWorkspaceError(err error) error {
-	if err == nil {
-		return nil
-	}
-	var reserved *workspace.ReservedPathError
-	if errors.As(err, &reserved) {
-		return clibase.UserError("reserved_path", reserved.Error(), "Choose a path outside .gs.")
-	}
-	var damaged *workspace.DamagedError
-	if errors.As(err, &damaged) {
-		return clibase.UserError("workspace_damaged", damaged.Error(),
-			"Restore .gs/slice.json, or move the files you want to keep out and run gs init <slice|account/slice> in a new empty directory.")
-	}
-	if errors.Is(err, workspace.ErrNotInWorkspace) {
-		return clibase.UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account/slice>.")
-	}
-	var outside *workspace.OutsideSliceError
-	if errors.As(err, &outside) {
-		return clibase.UserError("outside_slice", outside.Error(), "Use a path under the workspace's bound slice.")
-	}
-	return err
+	return clibase.TranslateWorkspaceError(err)
 }
 
 func ensureNotReservedGsPath(p string) error {
-	return translateWorkspaceError(workspace.EnsureNotReservedGsPath(p))
+	return clibase.TranslateWorkspaceError(workspace.EnsureNotReservedGsPath(p))
 }
 
 func cleanConfinedRelPath(rel string) (string, error) {
 	out, err := workspace.CleanConfinedRelPath(rel)
-	return out, translateWorkspaceError(err)
+	return out, clibase.TranslateWorkspaceError(err)
 }
 
 func workspaceRootFrom(dir string) (string, error) {
-	root, err := workspace.FindRoot(dir)
-	return root, translateWorkspaceError(err)
+	return clibase.WorkspaceRootFrom(dir)
 }
 
 func workspaceRelPath(ws workspace.Config, globalPath string) (string, error) {
-	rel, err := workspace.RelPath(ws, globalPath)
-	if err != nil {
-		return "", translateWorkspaceError(err)
-	}
-	return rel, nil
+	return clibase.WorkspaceRelPath(ws, globalPath)
 }
 
 func normalizedSnapshotMode(mode uint32) uint32 {

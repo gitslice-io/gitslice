@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"gitslice.io/gitslice/cli/internal/transfer"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -59,14 +60,14 @@ func newTransferTestCache(t *testing.T) *clientcache.ObjectCache {
 	return cache
 }
 
-func transferTargets(n int) ([]remoteReadTarget, map[string][]byte) {
+func transferTargets(n int) ([]transfer.RemoteReadTarget, map[string][]byte) {
 	files := map[string][]byte{}
-	targets := make([]remoteReadTarget, 0, n)
+	targets := make([]transfer.RemoteReadTarget, 0, n)
 	for i := 0; i < n; i++ {
 		p := fmt.Sprintf("/acme/app/f%04d.txt", i)
 		data := []byte(fmt.Sprintf("content-%d", i))
 		files[p] = data
-		targets = append(targets, remoteReadTarget{Path: p, ContentHash: objectid.RawContentHash(data), Size: int64(len(data))})
+		targets = append(targets, transfer.RemoteReadTarget{Path: p, ContentHash: objectid.RawContentHash(data), Size: int64(len(data))})
 	}
 	return targets, files
 }
@@ -79,12 +80,12 @@ func TestTransferManagerFetchBatchesAndSkipsCached(t *testing.T) {
 	if _, err := cache.PutBytes(files[targets[0].Path]); err != nil {
 		t.Fatal(err)
 	}
-	tm := NewTransferManager(repo, nil, nil, cache)
-	res, err := tm.FetchFilesToCache(context.Background(), TransferFetchRequest{CommitID: "c1", Targets: targets, Workers: 1})
+	tm := transfer.NewManager(repo, nil, nil, cache)
+	res, err := tm.FetchFilesToCache(context.Background(), transfer.FetchRequest{CommitID: "c1", Targets: targets, Workers: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 599 uncached files in batches of at most hydrateBatchFiles (256).
+	// 599 uncached files in batches of at most transfer.BatchFiles (256).
 	if repo.readFilesRPCs != 3 || repo.readFileRPCs != 0 {
 		t.Fatalf("ReadFiles=%d ReadFile=%d (batch sizes %v), want 3 and 0", repo.readFilesRPCs, repo.readFileRPCs, repo.batchSizes)
 	}
@@ -97,7 +98,7 @@ func TestTransferManagerFetchBatchesAndSkipsCached(t *testing.T) {
 		}
 	}
 	// Everything is cached now: a second fetch makes no RPCs.
-	if _, err := tm.FetchFilesToCache(context.Background(), TransferFetchRequest{CommitID: "c1", Targets: targets}); err != nil {
+	if _, err := tm.FetchFilesToCache(context.Background(), transfer.FetchRequest{CommitID: "c1", Targets: targets}); err != nil {
 		t.Fatal(err)
 	}
 	if repo.readFilesRPCs != 3 {
@@ -108,12 +109,12 @@ func TestTransferManagerFetchBatchesAndSkipsCached(t *testing.T) {
 func TestTransferManagerFallsBackToSingleReadsAndReturnsUnhashedData(t *testing.T) {
 	cache := newTransferTestCache(t)
 	targets, files := transferTargets(3)
-	unhashed := remoteReadTarget{Path: "/acme/app/unhashed.txt"}
+	unhashed := transfer.RemoteReadTarget{Path: "/acme/app/unhashed.txt"}
 	files[unhashed.Path] = []byte("no hash known up front")
 	targets = append(targets, unhashed)
 	repo := &fakeTransferRepo{files: files, failBatch: codes.Unimplemented}
-	tm := NewTransferManager(repo, nil, nil, cache)
-	res, err := tm.FetchFilesToCache(context.Background(), TransferFetchRequest{CommitID: "c1", Targets: targets})
+	tm := transfer.NewManager(repo, nil, nil, cache)
+	res, err := tm.FetchFilesToCache(context.Background(), transfer.FetchRequest{CommitID: "c1", Targets: targets})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,8 +135,8 @@ func TestTransferManagerRejectsHashMismatch(t *testing.T) {
 	cache := newTransferTestCache(t)
 	targets, files := transferTargets(1)
 	files[targets[0].Path] = []byte("tampered")
-	tm := NewTransferManager(&fakeTransferRepo{files: files}, nil, nil, cache)
-	if _, err := tm.FetchFilesToCache(context.Background(), TransferFetchRequest{CommitID: "c1", Targets: targets}); err == nil {
+	tm := transfer.NewManager(&fakeTransferRepo{files: files}, nil, nil, cache)
+	if _, err := tm.FetchFilesToCache(context.Background(), transfer.FetchRequest{CommitID: "c1", Targets: targets}); err == nil {
 		t.Fatal("expected a content hash mismatch error")
 	}
 }
@@ -190,8 +191,8 @@ func TestTransferManagerAttachAndUploadBlobsDedupsAndHonorsAvailableState(t *tes
 		{Op: "upsert", Path: "/c", ContentHash: hashC},
 		{Op: "delete", Path: "/gone"},
 	}
-	tm := NewTransferManager(nil, blob, &corev1.SliceRef{Account: "acme", Slice: "app"}, nil)
-	stats, err := tm.AttachAndUploadBlobs(context.Background(), edits, BlobBytesSources(map[string][]byte{hashA: dataA, hashB: dataB, hashC: dataC}), nil, 2)
+	tm := transfer.NewManager(nil, blob, &corev1.SliceRef{Account: "acme", Slice: "app"}, nil)
+	stats, err := tm.AttachAndUploadBlobs(context.Background(), edits, transfer.BlobBytesSources(map[string][]byte{hashA: dataA, hashB: dataB, hashC: dataC}), nil, 2)
 	if err != nil {
 		t.Fatal(err)
 	}

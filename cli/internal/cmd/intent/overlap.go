@@ -19,43 +19,12 @@ const advisoryOverlapTimeout = 2 * time.Second
 
 // OverlapWarningOutput is the structured representation of an advisory peer
 // draft overlap warning emitted by gs status, gs sync, gs diff, and gs create.
-type OverlapWarningOutput struct {
-	Kind         string   `json:"kind"`
-	ID           string   `json:"id"`
-	Owner        string   `json:"owner,omitempty"`
-	Pattern      string   `json:"pattern,omitempty"`
-	Message      string   `json:"message,omitempty"`
-	ExpiresAt    string   `json:"expires_at,omitempty"`
-	MatchedPaths []string `json:"matched_paths,omitempty"`
-	Summary      string   `json:"summary"`
-}
+type OverlapWarningOutput = clibase.OverlapWarningOutput
 
 // ExcludeChangesetIDsFromStack collects deduplicated changeset IDs from
 // currentChangesetID and every entry in stack.
 func ExcludeChangesetIDsFromStack(currentChangesetID string, stack *corev1.ChangesetStack) []string {
-	seen := make(map[string]struct{})
-	var ids []string
-	add := func(id string) {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return
-		}
-		if _, ok := seen[id]; ok {
-			return
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	add(currentChangesetID)
-	if stack != nil {
-		for _, entry := range stack.GetEntries() {
-			add(entry.GetChangesetId())
-			if entry.GetChangeset() != nil {
-				add(entry.GetChangeset().GetId())
-			}
-		}
-	}
-	return ids
+	return clibase.ExcludeChangesetIDsFromStack(currentChangesetID, stack)
 }
 
 func defaultAuthContext(ctx context.Context, cfg workspace.UserConfig) context.Context {
@@ -94,7 +63,7 @@ func fetchOpenDraftChangesets(
 
 	openCS := make([]intents.OpenChangeset, 0, len(csResp.GetChangesets()))
 	for _, cs := range csResp.GetChangesets() {
-		idLabel := clibase.FirstNonEmpty(displayChangesetID(cs), model.ShortChangesetID(cs.GetId()), cs.GetId())
+		idLabel := clibase.FirstNonEmpty(clibase.DisplayChangesetID(cs), model.ShortChangesetID(cs.GetId()), cs.GetId())
 		openCS = append(openCS, intents.OpenChangeset{
 			ID:            cs.GetId(),
 			Title:         cs.GetTitle(),
@@ -103,13 +72,6 @@ func fetchOpenDraftChangesets(
 		})
 	}
 	return openCS
-}
-
-func displayChangesetID(cs *corev1.Changeset) string {
-	if cs == nil {
-		return ""
-	}
-	return model.ShortChangesetID(cs.Id)
 }
 
 // CollectPathOverlapWarnings queries open draft changesets on sliceRef via
@@ -140,7 +102,7 @@ func toOverlapWarningOutputs(warnings []intents.OverlapWarning) []OverlapWarning
 	if len(warnings) == 0 {
 		return nil
 	}
-	items := make([]clibase.OverlapWarningItem, 0, len(warnings))
+	items := make([]OverlapWarningOutput, 0, len(warnings))
 	for _, w := range warnings {
 		displayID := w.ID
 		if w.Kind == "changeset" {
@@ -148,7 +110,7 @@ func toOverlapWarningOutputs(warnings []intents.OverlapWarning) []OverlapWarning
 		}
 		formatted := w
 		formatted.ID = displayID
-		items = append(items, clibase.OverlapWarningItem{
+		items = append(items, OverlapWarningOutput{
 			Kind:         w.Kind,
 			ID:           w.ID,
 			Owner:        w.Owner,
@@ -157,45 +119,18 @@ func toOverlapWarningOutputs(warnings []intents.OverlapWarning) []OverlapWarning
 			Summary:      intents.FormatWarningLine(formatted),
 		})
 	}
-	deduped := clibase.DeduplicateOverlapWarnings(items)
-	out := make([]OverlapWarningOutput, 0, len(deduped))
-	for _, item := range deduped {
-		out = append(out, OverlapWarningOutput{
-			Kind:         item.Kind,
-			ID:           item.ID,
-			Owner:        item.Owner,
-			Message:      item.Message,
-			MatchedPaths: item.MatchedPaths,
-			Summary:      item.Summary,
-		})
-	}
-	return out
-}
-
-func overlapItems(warnings []OverlapWarningOutput) []clibase.OverlapWarningItem {
-	items := make([]clibase.OverlapWarningItem, len(warnings))
-	for i, w := range warnings {
-		items[i] = clibase.OverlapWarningItem{
-			Kind:         w.Kind,
-			ID:           w.ID,
-			Owner:        w.Owner,
-			Message:      w.Message,
-			MatchedPaths: w.MatchedPaths,
-			Summary:      w.Summary,
-		}
-	}
-	return items
+	return clibase.DeduplicateOverlapWarnings(items)
 }
 
 // PrintOverlapWarnings writes deduplicated advisory overlap warnings to w in
 // compact summary form (one line when multiple peer changesets overlap).
 func PrintOverlapWarnings(w io.Writer, warnings []OverlapWarningOutput) {
-	PrintOverlapWarningsVerbose(w, warnings, false)
+	clibase.PrintOverlapWarnings(w, warnings, false)
 }
 
 // PrintOverlapWarningsVerbose writes deduplicated advisory overlap warnings to
 // w, using a single compact summary line by default and the full per-changeset
 // list when verbose is true.
 func PrintOverlapWarningsVerbose(w io.Writer, warnings []OverlapWarningOutput, verbose bool) {
-	clibase.PrintOverlapWarnings(w, overlapItems(warnings), verbose)
+	clibase.PrintOverlapWarnings(w, warnings, verbose)
 }

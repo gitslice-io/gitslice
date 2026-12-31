@@ -356,10 +356,7 @@ func normalizedSnapshotMode(mode uint32) uint32 {
 }
 
 func displayChangesetID(cs *corev1.Changeset) string {
-	if cs == nil {
-		return ""
-	}
-	return model.ShortChangesetID(cs.Id)
+	return clibase.DisplayChangesetID(cs)
 }
 
 func mutationPublishTimeout(editCount int) time.Duration {

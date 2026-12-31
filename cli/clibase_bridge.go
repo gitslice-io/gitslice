@@ -9,6 +9,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/history"
 	hookscmd "gitslice.io/gitslice/cli/internal/cmd/hooks"
 	"gitslice.io/gitslice/cli/internal/cmd/intent"
+	"gitslice.io/gitslice/cli/internal/transfer"
 	"gitslice.io/gitslice/cli/internal/workspace"
 	clientcache "gitslice.io/gitslice/client/cache"
 	hookcontract "gitslice.io/gitslice/contracts/hooks"
@@ -46,6 +47,12 @@ func (r Runner) writeJSONOutput(opts commandOptions, v any) error {
 }
 func writeSchemaOutput[T any](r Runner, opts commandOptions, val T, textFn func() error) error {
 	return clibase.WriteSchemaOutput(r.Stdout, opts, val, textFn)
+}
+
+func init() {
+	transfer.StartProgressHook = func(ctx context.Context, verb, unit string, total int) transfer.ProgressSink {
+		return startProgress(ctx, verb, unit, total)
+	}
 }
 
 func startProgress(ctx context.Context, verb, unit string, total int) *clibase.ProgressReporter {

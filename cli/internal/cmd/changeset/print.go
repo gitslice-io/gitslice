@@ -218,28 +218,10 @@ func printRequirementField(w io.Writer, name string, values []string) {
 	fmt.Fprintf(w, "  %s: %s\n", name, strings.Join(values, ", "))
 }
 
-// PrintOverlapWarnings writes non-empty advisory overlap warning summaries to w.
-func PrintOverlapWarnings(w io.Writer, warnings []OverlapWarningOutput) {
-	for _, item := range warnings {
-		if strings.TrimSpace(item.Summary) != "" {
-			fmt.Fprintln(w, item.Summary)
-		}
-	}
-}
-
 // PrintRestackConflictGuidance prints conflict paths and continuation guidance
 // when restacking dependents hits a conflict.
 func PrintRestackConflictGuidance(w io.Writer, cs *corev1.Changeset, ps *corev1.Patchset) {
-	if cs == nil {
-		return
-	}
-	fmt.Fprintf(w, "conflicts: %s\n", clibase.FirstNonEmpty(model.ShortChangesetID(cs.Id), cs.Id))
-	for _, c := range ps.GetConflicts() {
-		if c != nil && strings.TrimSpace(c.GetPath()) != "" {
-			fmt.Fprintf(w, "  %s\n", c.GetPath())
-		}
-	}
-	fmt.Fprintln(w, "Resolve conflicts in the file(s) above, then run gs restack --continue.")
+	clibase.PrintRestackConflictGuidance(w, cs, ps)
 }
 
 func printIndentedPaths(w io.Writer, paths []string, indent string) {
@@ -264,15 +246,7 @@ func printIndentedPathsColor(w io.Writer, paths []string, indent string, color b
 
 // CurrentPatchset returns the active patchset of cs, falling back to the last patchset.
 func CurrentPatchset(cs *corev1.Changeset) *corev1.Patchset {
-	if cs == nil || len(cs.Patchsets) == 0 {
-		return nil
-	}
-	for _, patchset := range cs.Patchsets {
-		if patchset.Id == cs.CurrentPatchsetId {
-			return patchset
-		}
-	}
-	return cs.Patchsets[len(cs.Patchsets)-1]
+	return clibase.CurrentPatchset(cs)
 }
 
 // CurrentPatchsetSubmitRequirements returns the current patchset's SubmitRequirements.
@@ -297,10 +271,7 @@ func PatchsetChangedPaths(patchset *corev1.Patchset) []string {
 
 // DisplayChangesetID returns the short display handle for cs.
 func DisplayChangesetID(cs *corev1.Changeset) string {
-	if cs == nil {
-		return ""
-	}
-	return model.ShortChangesetID(cs.Id)
+	return clibase.DisplayChangesetID(cs)
 }
 
 // PathSetEntryPaths formats PathSetEntry items as sorted paths (with /** suffix for recursive entries).
@@ -322,31 +293,7 @@ func PathSetEntryPaths(entries []*corev1.PathSetEntry) []string {
 
 // ChangedPathsFromEdits extracts deduplicated, sorted paths touched by edits.
 func ChangedPathsFromEdits(edits []*corev1.FileEdit) []string {
-	seen := map[string]struct{}{}
-	for _, edit := range edits {
-		if edit == nil {
-			continue
-		}
-		switch edit.Op {
-		case "rename":
-			if edit.OldPath != "" {
-				seen[edit.OldPath] = struct{}{}
-			}
-			if edit.Path != "" {
-				seen[edit.Path] = struct{}{}
-			}
-		default:
-			if edit.Path != "" {
-				seen[edit.Path] = struct{}{}
-			}
-		}
-	}
-	out := make([]string, 0, len(seen))
-	for p := range seen {
-		out = append(out, p)
-	}
-	sort.Strings(out)
-	return out
+	return clibase.ChangedPathsFromEdits(edits)
 }
 
 func editSlicePaths(edits []*corev1.FileEdit) []string {

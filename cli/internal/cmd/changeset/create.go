@@ -873,42 +873,13 @@ func GuardChangesetCreate(deps Deps, ctx context.Context, cfg workspace.UserConf
 // ExcludeChangesetIDsFromStack collects deduplicated changeset IDs from
 // currentChangesetID and every entry in stack.
 func ExcludeChangesetIDsFromStack(currentChangesetID string, stack *corev1.ChangesetStack) []string {
-	seen := make(map[string]struct{})
-	var ids []string
-	add := func(id string) {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return
-		}
-		if _, ok := seen[id]; ok {
-			return
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	add(currentChangesetID)
-	if stack != nil {
-		for _, entry := range stack.GetEntries() {
-			add(entry.GetChangesetId())
-			if entry.GetChangeset() != nil {
-				add(entry.GetChangeset().GetId())
-			}
-		}
-	}
-	return ids
+	return clibase.ExcludeChangesetIDsFromStack(currentChangesetID, stack)
 }
 
 // RejectPreStackWorkspaceState rejects workspace state files left over from
 // the unsupported pre-dependency format.
 func RejectPreStackWorkspaceState(state workspace.State) error {
-	if state.ActiveStackID == "" && (state.CurrentChangesetID != "" || state.CurrentPatchsetID != "") {
-		return clibase.UserError(
-			"unsupported_workspace_state",
-			"workspace metadata is from an unsupported pre-dependency format",
-			"Run gs init in a new directory or use a one-time migration tool.",
-		)
-	}
-	return nil
+	return clibase.RejectPreStackWorkspaceState(state)
 }
 
 // abandonEmptyChangesetBestEffort cleans up an empty v0 draft changeset when
@@ -926,16 +897,5 @@ func abandonEmptyChangesetBestEffort(callCtx context.Context, client corev1.Chan
 }
 
 func printOverlapWarningsVerbose(w io.Writer, warnings []OverlapWarningOutput, verbose bool) {
-	items := make([]clibase.OverlapWarningItem, len(warnings))
-	for i, item := range warnings {
-		items[i] = clibase.OverlapWarningItem{
-			Kind:         item.Kind,
-			ID:           item.ID,
-			Owner:        item.Owner,
-			Message:      item.Message,
-			MatchedPaths: item.MatchedPaths,
-			Summary:      item.Summary,
-		}
-	}
-	clibase.PrintOverlapWarnings(w, items, verbose)
+	clibase.PrintOverlapWarnings(w, warnings, verbose)
 }

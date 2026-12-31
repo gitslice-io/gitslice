@@ -263,10 +263,7 @@ func RunMountWithOptions(app clibase.App, deps Deps, ctx context.Context, opts c
 }
 
 func displayChangesetID(cs *corev1.Changeset) string {
-	if cs == nil {
-		return ""
-	}
-	return model.ShortChangesetID(cs.Id)
+	return clibase.DisplayChangesetID(cs)
 }
 
 func writeMountOutput(app clibase.App, deps Deps, opts clibase.Options, rec mountd.Record, target *InitChangesetTarget, liveStatus *mountd.ControlReply, alreadyMounted bool) error {

@@ -157,24 +157,8 @@ func (r Runner) workspaceDeps() workspacecmd.Deps {
 		MaterializeSnapshotDeltaAt: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, root string, fromSnapshot, toSnapshot BaseSnapshot, onlyPaths map[string]bool) error {
 			return stackcmd.MaterializeSnapshotDeltaAt(r.asApp(), r.stackDeps(), ctx, conn, cfg, ws, root, fromSnapshot, toSnapshot, onlyPaths)
 		},
-		CollectPathOverlapWarnings: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, sliceRef *corev1.SliceRef, targetPaths, excludeChangesetIDs []string) []workspacecmd.OverlapWarningOutput {
-			warnings := r.collectPathOverlapWarnings(ctx, conn, cfg, sliceRef, targetPaths, excludeChangesetIDs)
-			out := make([]workspacecmd.OverlapWarningOutput, len(warnings))
-			for i, w := range warnings {
-				out[i] = workspacecmd.OverlapWarningOutput{
-					Kind:         w.Kind,
-					ID:           w.ID,
-					Owner:        w.Owner,
-					Pattern:      w.Pattern,
-					Message:      w.Message,
-					ExpiresAt:    w.ExpiresAt,
-					MatchedPaths: w.MatchedPaths,
-					Summary:      w.Summary,
-				}
-			}
-			return out
-		},
-		RunInitLazyWithChangeset: r.runInitLazyWithChangeset,
+		CollectPathOverlapWarnings: r.collectPathOverlapWarnings,
+		RunInitLazyWithChangeset:   r.runInitLazyWithChangeset,
 		TrustWorkspaceHooks: func(ctx context.Context, dir string) ([]string, error) {
 			sub := r
 			sub.Dir = dir

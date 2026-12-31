@@ -8,7 +8,6 @@ import (
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/transfer"
-	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/diffutil"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
@@ -255,20 +254,9 @@ func uniqueSortedStrings(in []string) []string {
 }
 
 func currentPatchset(cs *corev1.Changeset) *corev1.Patchset {
-	if cs == nil || len(cs.Patchsets) == 0 {
-		return nil
-	}
-	for _, patchset := range cs.Patchsets {
-		if patchset.Id == cs.CurrentPatchsetId {
-			return patchset
-		}
-	}
-	return cs.Patchsets[len(cs.Patchsets)-1]
+	return clibase.CurrentPatchset(cs)
 }
 
 func displayChangesetID(cs *corev1.Changeset) string {
-	if cs == nil {
-		return ""
-	}
-	return model.ShortChangesetID(cs.Id)
+	return clibase.DisplayChangesetID(cs)
 }

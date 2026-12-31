@@ -117,6 +117,23 @@ func ParseSliceRef(value string) (*corev1.SliceRef, error) {
 	return &corev1.SliceRef{Account: account, Slice: slug}, nil
 }
 
+// WorkspaceRootFrom resolves the enclosing workspace root for dir, mapping
+// workspace errors into structured user errors.
+func WorkspaceRootFrom(dir string) (string, error) {
+	root, err := workspace.FindRoot(dir)
+	return root, TranslateWorkspaceError(err)
+}
+
+// WorkspaceRelPath maps a canonical global path inside ws to its
+// workspace-relative path, mapping workspace errors into structured user errors.
+func WorkspaceRelPath(ws workspace.Config, globalPath string) (string, error) {
+	rel, err := workspace.RelPath(ws, globalPath)
+	if err != nil {
+		return "", TranslateWorkspaceError(err)
+	}
+	return rel, nil
+}
+
 // WorkspaceFolder resolves a canonical depot folder path (//acme/x or legacy
 // /acme/x) or a directory inside a gitslice workspace rooted relative to cwd
 // (supporting both flat and nested workspace layouts).

@@ -35,7 +35,7 @@ func TestAttachBlobIDsReusesServerBlobStatus(t *testing.T) {
 		{Op: "upsert", Path: "/acme/payment/b.go", ContentHash: cached.ContentHash},
 	}
 
-	if err := attachBlobIDs(context.Background(), client, &corev1.SliceRef{Account: "acme", Slice: "payment"}, cache, edits); err != nil {
+	if err := transfer.AttachBlobIDs(context.Background(), client, &corev1.SliceRef{Account: "acme", Slice: "payment"}, cache, edits); err != nil {
 		t.Fatal(err)
 	}
 	if uploads, _, _ := client.uploadSnapshot(); uploads != 0 {
@@ -64,7 +64,7 @@ func TestAttachBlobIDsUploadsEachMissingHashOnceFromCache(t *testing.T) {
 		{Op: "upsert", Path: "/acme/payment/b.go", ContentHash: cached.ContentHash},
 	}
 
-	if err := attachBlobIDs(context.Background(), client, &corev1.SliceRef{Account: "acme", Slice: "payment"}, cache, edits); err != nil {
+	if err := transfer.AttachBlobIDs(context.Background(), client, &corev1.SliceRef{Account: "acme", Slice: "payment"}, cache, edits); err != nil {
 		t.Fatal(err)
 	}
 	if uploads, _, _ := client.uploadSnapshot(); uploads != 1 {
@@ -93,7 +93,7 @@ func TestAttachBlobIDsUploadsSmallBlobsInBatches(t *testing.T) {
 		edits = append(edits, &corev1.FileEdit{Op: "upsert", Path: fmt.Sprintf("/acme/payment/%d.txt", i), ContentHash: cached.ContentHash})
 	}
 	client := &fakeBlobClient{status: map[string]*corev1.BlobRecord{}}
-	if err := attachBlobIDs(context.Background(), client, &corev1.SliceRef{Account: "acme", Slice: "payment"}, cache, edits); err != nil {
+	if err := transfer.AttachBlobIDs(context.Background(), client, &corev1.SliceRef{Account: "acme", Slice: "payment"}, cache, edits); err != nil {
 		t.Fatal(err)
 	}
 	if client.batchCalls != 2 || client.uploads != files {
@@ -129,12 +129,12 @@ func TestAttachBlobIDsUploadsMissingHashesConcurrently(t *testing.T) {
 		uploadRelease: make(chan struct{}),
 	}
 	type attachResult struct {
-		stats blobAttachStats
+		stats transfer.AttachStats
 		err   error
 	}
 	done := make(chan attachResult, 1)
 	go func() {
-		stats, err := attachBlobIDsWithStats(context.Background(), client, &corev1.SliceRef{Account: "acme", Slice: "payment"}, cache, edits, 3)
+		stats, err := transfer.AttachBlobIDsWithStats(context.Background(), client, &corev1.SliceRef{Account: "acme", Slice: "payment"}, cache, edits, 3)
 		done <- attachResult{stats: stats, err: err}
 	}()
 

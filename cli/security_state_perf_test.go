@@ -16,6 +16,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/auth"
 	"gitslice.io/gitslice/cli/internal/cmd/browse"
 	mcpcmd "gitslice.io/gitslice/cli/internal/cmd/mcp"
+	"gitslice.io/gitslice/cli/internal/transfer"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/mcpserver"
 	"gitslice.io/gitslice/core/objectid"
@@ -404,7 +405,7 @@ func TestPerfStatCacheFallbackUploadAndBatchedRPCs(t *testing.T) {
 		},
 		streamBlobs: map[string][]byte{},
 	}
-	largeData := bytes.Repeat([]byte("L"), int(blobStreamThresholdBytes)+128)
+	largeData := bytes.Repeat([]byte("L"), int(transfer.StreamThresholdBytes)+128)
 	largeHash := objectid.RawContentHash(largeData)
 	svc.streamBlobs[largeHash] = largeData
 
@@ -425,13 +426,13 @@ func TestPerfStatCacheFallbackUploadAndBatchedRPCs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	targets := []remoteReadTarget{
+	targets := []transfer.RemoteReadTarget{
 		{Path: "/acme/app/f1.txt", ContentHash: objectid.RawContentHash([]byte("one")), Size: 3},
 		{Path: "/acme/app/f2.txt", ContentHash: objectid.RawContentHash([]byte("two")), Size: 3},
 		{Path: "/acme/app/f3.txt", ContentHash: objectid.RawContentHash([]byte("three")), Size: 5},
 		{Path: "/acme/app/large.bin", ContentHash: largeHash, Size: int64(len(largeData))},
 	}
-	if _, err := prefetchRemoteFilesToCache(
+	if _, err := transfer.PrefetchRemoteFilesToCache(
 		context.Background(),
 		corev1.NewRepositoryServiceClient(conn),
 		corev1.NewBlobServiceClient(conn),

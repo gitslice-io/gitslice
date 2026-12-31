@@ -16,7 +16,6 @@ import (
 	"gitslice.io/gitslice/cli/internal/worktree"
 	clientcache "gitslice.io/gitslice/client/cache"
 	"gitslice.io/gitslice/contracts/gitslicecfg"
-	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 )
@@ -787,8 +786,5 @@ func RunHydrate(app clibase.App, deps Deps, ctx context.Context, opts clibase.Op
 }
 
 func displayChangesetID(cs *corev1.Changeset) string {
-	if cs == nil {
-		return ""
-	}
-	return model.ShortChangesetID(cs.Id)
+	return clibase.DisplayChangesetID(cs)
 }

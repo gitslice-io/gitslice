@@ -431,33 +431,11 @@ func browseNotes(app clibase.App, deps Deps, ctx context.Context, t browseTarget
 }
 
 func displayChangesetID(cs *corev1.Changeset) string {
-	if cs == nil {
-		return ""
-	}
-	return model.ShortChangesetID(cs.Id)
+	return clibase.DisplayChangesetID(cs)
 }
 
 func sameChangesetSelector(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	if a == b {
-		return true
-	}
-	aBody, aOK := changesetSelectorBody(a)
-	bBody, bOK := changesetSelectorBody(b)
-	if !aOK || !bOK {
-		return false
-	}
-	return strings.HasPrefix(aBody, bBody) || strings.HasPrefix(bBody, aBody)
-}
-
-func changesetSelectorBody(selector string) (string, bool) {
-	prefix, ok := model.ChangesetIDLookupPrefix(selector)
-	if !ok {
-		return "", false
-	}
-	return strings.TrimPrefix(prefix, "cs_"), true
+	return clibase.SameChangesetSelector(a, b)
 }
 
 // ValidateBrowserURL checks that rawURL is a safe http/https URL suitable for

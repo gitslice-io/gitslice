@@ -28,7 +28,6 @@ type (
 	mountRedirectListOutput   = mountcmd.RedirectListOutput
 	mountRedirectChangeOutput = mountcmd.RedirectChangeOutput
 	mountRestartOutput        = mountcmd.RestartOutput
-	userConfigCache           = mountcmd.UserConfigCache
 	lazyMarker                = mountcmd.LazyMarker
 )
 
@@ -224,7 +223,7 @@ func (r Runner) createMountRecord(serverAddr, dir, conversationID string, checko
 		Entries:  checkout.Entries,
 	})
 }
-func (r Runner) newUserConfigCache() *userConfigCache {
+func (r Runner) newUserConfigCache() *mountcmd.UserConfigCache {
 	return mountcmd.NewUserConfigCache(r.asApp())
 }
 

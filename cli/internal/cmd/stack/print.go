@@ -146,22 +146,7 @@ func DisplayDependencyState(state string) string {
 // StackEntryByChangesetSelector resolves a changeset id, short id, or prefix
 // against st.Entries.
 func StackEntryByChangesetSelector(st *corev1.ChangesetStack, selector string) *corev1.ChangesetStackEntry {
-	selector = strings.TrimSpace(selector)
-	if selector == "" || st == nil {
-		return nil
-	}
-	for _, entry := range st.Entries {
-		if entry == nil {
-			continue
-		}
-		if SameChangesetSelector(selector, entry.ChangesetId) {
-			return entry
-		}
-		if entry.Changeset != nil && SameChangesetSelector(selector, displayChangesetID(entry.Changeset)) {
-			return entry
-		}
-	}
-	return nil
+	return clibase.StackEntryByChangesetSelector(st, selector)
 }
 
 // StackChildren returns the direct children of parentChangesetID sorted by
@@ -191,82 +176,35 @@ func StackChildren(st *corev1.ChangesetStack, parentChangesetID string) []*corev
 // SameChangesetSelector reports whether a and b refer to the same changeset
 // (exact match or matching lookup prefix).
 func SameChangesetSelector(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	if a == b {
-		return true
-	}
-	aBody, aOK := ChangesetSelectorBody(a)
-	bBody, bOK := ChangesetSelectorBody(b)
-	if !aOK || !bOK {
-		return false
-	}
-	return strings.HasPrefix(aBody, bBody) || strings.HasPrefix(bBody, aBody)
+	return clibase.SameChangesetSelector(a, b)
 }
 
 // ChangesetSelectorBody returns the normalized hex/alphanumeric body of a
 // changeset selector without its "cs_" prefix.
 func ChangesetSelectorBody(selector string) (string, bool) {
-	prefix, ok := model.ChangesetIDLookupPrefix(selector)
-	if !ok {
-		return "", false
-	}
-	return strings.TrimPrefix(prefix, "cs_"), true
+	return clibase.ChangesetSelectorBody(selector)
 }
 
 // FirstRestackConflict returns the first changeset in entries whose current
 // patchset contains recorded conflicts.
 func FirstRestackConflict(entries []*corev1.Changeset) (*corev1.Changeset, *corev1.Patchset) {
-	for _, cs := range entries {
-		if cs == nil {
-			continue
-		}
-		if patchset := currentPatchset(cs); patchset != nil && len(patchset.Conflicts) > 0 {
-			return cs, patchset
-		}
-	}
-	return nil, nil
+	return clibase.FirstRestackConflict(entries)
 }
 
 // PrintRestackConflictGuidance prints conflict paths and continuation hints
 // after a restack stops on a conflicted changeset.
 func PrintRestackConflictGuidance(w io.Writer, cs *corev1.Changeset, ps *corev1.Patchset) {
-	if cs == nil {
-		return
-	}
-	fmt.Fprintf(w, "conflicts: %s\n", clibase.FirstNonEmpty(model.ShortChangesetID(cs.Id), cs.Id))
-	for _, c := range ps.GetConflicts() {
-		if c != nil && strings.TrimSpace(c.GetPath()) != "" {
-			fmt.Fprintf(w, "  %s\n", c.GetPath())
-		}
-	}
-	fmt.Fprintln(w, "Resolve conflicts in the file(s) above, then run gs restack --continue.")
+	clibase.PrintRestackConflictGuidance(w, cs, ps)
 }
 
 // RejectPreStackWorkspaceState returns an error if state comes from the legacy
 // pre-dependency workspace format (active changeset without an active stack).
 func RejectPreStackWorkspaceState(state workspace.State) error {
-	if state.ActiveStackID == "" && (state.CurrentChangesetID != "" || state.CurrentPatchsetID != "") {
-		return clibase.UserError(
-			"unsupported_workspace_state",
-			"workspace metadata is from an unsupported pre-dependency format",
-			"Run gs init in a new directory or use a one-time migration tool.",
-		)
-	}
-	return nil
+	return clibase.RejectPreStackWorkspaceState(state)
 }
 
 func currentPatchset(cs *corev1.Changeset) *corev1.Patchset {
-	if cs == nil || len(cs.Patchsets) == 0 {
-		return nil
-	}
-	for _, patchset := range cs.Patchsets {
-		if patchset.Id == cs.CurrentPatchsetId {
-			return patchset
-		}
-	}
-	return cs.Patchsets[len(cs.Patchsets)-1]
+	return clibase.CurrentPatchset(cs)
 }
 
 func currentPatchsetSubmitRequirements(cs *corev1.Changeset) *corev1.SubmitRequirements {
@@ -278,10 +216,7 @@ func currentPatchsetSubmitRequirements(cs *corev1.Changeset) *corev1.SubmitRequi
 }
 
 func displayChangesetID(cs *corev1.Changeset) string {
-	if cs == nil {
-		return ""
-	}
-	return model.ShortChangesetID(cs.Id)
+	return clibase.DisplayChangesetID(cs)
 }
 
 func displaySubmitBlockedReason(reason string) string {

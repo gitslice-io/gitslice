@@ -355,22 +355,8 @@ func (r Runner) historyDeps() history.Deps {
 				Current: loaded.Current,
 			}, nil
 		},
-		ReadWorkingFile: readWorkingFile,
-		CollectPathOverlapWarnings: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, sliceRef *corev1.SliceRef, targetPaths, excludeChangesetIDs []string) []history.OverlapWarningOutput {
-			warnings := r.collectPathOverlapWarnings(ctx, conn, cfg, sliceRef, targetPaths, excludeChangesetIDs)
-			out := make([]history.OverlapWarningOutput, len(warnings))
-			for i, w := range warnings {
-				out[i] = history.OverlapWarningOutput{
-					Kind:         w.Kind,
-					ID:           w.ID,
-					Owner:        w.Owner,
-					Message:      w.Message,
-					MatchedPaths: w.MatchedPaths,
-					Summary:      w.Summary,
-				}
-			}
-			return out
-		},
+		ReadWorkingFile:            readWorkingFile,
+		CollectPathOverlapWarnings: r.collectPathOverlapWarnings,
 		ShowChangeset: func(ctx context.Context, opts clibase.Options, requestedID string, showOpts history.CommitShowOptions) error {
 			return changeset.RunShowChangeset(r.asApp(), r.changesetDeps(), ctx, opts, requestedID, changeset.ShowOptions{
 				Full:        showOpts.Full,

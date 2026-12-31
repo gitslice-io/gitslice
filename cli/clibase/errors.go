@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"gitslice.io/gitslice/cli/internal/workspace"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 )
@@ -58,6 +59,31 @@ func AsError(err error) (Error, bool) {
 func IsUserErrorCode(err error, code string) bool {
 	cmdErr, ok := AsError(err)
 	return ok && cmdErr.Code == code
+}
+
+// TranslateWorkspaceError maps cli/internal/workspace sentinel and typed errors
+// into structured CLI user errors preserving error codes and hints.
+func TranslateWorkspaceError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var reserved *workspace.ReservedPathError
+	if errors.As(err, &reserved) {
+		return UserError("reserved_path", reserved.Error(), "Choose a path outside .gs.")
+	}
+	var damaged *workspace.DamagedError
+	if errors.As(err, &damaged) {
+		return UserError("workspace_damaged", damaged.Error(),
+			"Restore .gs/slice.json, or move the files you want to keep out and run gs init <slice|account/slice> in a new empty directory.")
+	}
+	if errors.Is(err, workspace.ErrNotInWorkspace) {
+		return UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account/slice>.")
+	}
+	var outside *workspace.OutsideSliceError
+	if errors.As(err, &outside) {
+		return UserError("outside_slice", outside.Error(), "Use a path under the workspace's bound slice.")
+	}
+	return err
 }
 
 type ErrorResponse struct {

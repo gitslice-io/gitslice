@@ -12,7 +12,6 @@ import (
 	"github.com/spf13/cobra"
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/workspace"
-	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -710,32 +709,8 @@ func grpcBlockReason(err error) string {
 	return err.Error()
 }
 
-func translateWorkspaceError(err error) error {
-	if err == nil {
-		return nil
-	}
-	var reserved *workspace.ReservedPathError
-	if errors.As(err, &reserved) {
-		return clibase.UserError("reserved_path", reserved.Error(), "Choose a path outside .gs.")
-	}
-	var damaged *workspace.DamagedError
-	if errors.As(err, &damaged) {
-		return clibase.UserError("workspace_damaged", damaged.Error(),
-			"Restore .gs/slice.json, or move the files you want to keep out and run gs init <slice|account/slice> in a new empty directory.")
-	}
-	if errors.Is(err, workspace.ErrNotInWorkspace) {
-		return clibase.UserError("not_in_workspace", "not in a gitslice workspace", "Run gs init <slice|account/slice>.")
-	}
-	var outside *workspace.OutsideSliceError
-	if errors.As(err, &outside) {
-		return clibase.UserError("outside_slice", outside.Error(), "Use a path under the workspace's bound slice.")
-	}
-	return err
-}
-
 func workspaceRoot(app clibase.App) (string, error) {
-	root, err := workspace.FindRoot(app.Cwd())
-	return root, translateWorkspaceError(err)
+	return clibase.WorkspaceRootFrom(app.Cwd())
 }
 
 func readWorkspaceState(app clibase.App) (workspace.State, error) {
@@ -756,14 +731,11 @@ func readWorkspaceState(app clibase.App) (workspace.State, error) {
 
 func readConfinedWorkspaceFile(root, rel string) ([]byte, error) {
 	data, err := workspace.ReadConfinedFile(root, rel)
-	return data, translateWorkspaceError(err)
+	return data, clibase.TranslateWorkspaceError(err)
 }
 
 func displayChangesetID(cs *corev1.Changeset) string {
-	if cs == nil {
-		return ""
-	}
-	return model.ShortChangesetID(cs.Id)
+	return clibase.DisplayChangesetID(cs)
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

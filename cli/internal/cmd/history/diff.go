@@ -32,25 +32,14 @@ type WorkspaceDiffOutput struct {
 // PrintOverlapWarnings writes deduplicated advisory overlap warnings to w in
 // compact summary form by default.
 func PrintOverlapWarnings(w io.Writer, warnings []OverlapWarningOutput) {
-	PrintOverlapWarningsVerbose(w, warnings, false)
+	clibase.PrintOverlapWarnings(w, warnings, false)
 }
 
 // PrintOverlapWarningsVerbose writes deduplicated advisory overlap warnings to
 // w, showing a single compact summary line by default and the full
 // per-changeset list when verbose is true.
 func PrintOverlapWarningsVerbose(w io.Writer, warnings []OverlapWarningOutput, verbose bool) {
-	items := make([]clibase.OverlapWarningItem, len(warnings))
-	for i, item := range warnings {
-		items[i] = clibase.OverlapWarningItem{
-			Kind:         item.Kind,
-			ID:           item.ID,
-			Owner:        item.Owner,
-			Message:      item.Message,
-			MatchedPaths: item.MatchedPaths,
-			Summary:      item.Summary,
-		}
-	}
-	clibase.PrintOverlapWarnings(w, items, verbose)
+	clibase.PrintOverlapWarnings(w, warnings, verbose)
 }
 
 func isHexCommitPrefix(s string) bool {
@@ -536,29 +525,5 @@ func ParentCommitForDiff(ctx context.Context, repo corev1.RepositoryServiceClien
 
 // ChangedPathsFromEdits returns the sorted unique paths touched by edits.
 func ChangedPathsFromEdits(edits []*corev1.FileEdit) []string {
-	seen := map[string]struct{}{}
-	for _, edit := range edits {
-		if edit == nil {
-			continue
-		}
-		switch edit.Op {
-		case "rename":
-			if edit.OldPath != "" {
-				seen[edit.OldPath] = struct{}{}
-			}
-			if edit.Path != "" {
-				seen[edit.Path] = struct{}{}
-			}
-		default:
-			if edit.Path != "" {
-				seen[edit.Path] = struct{}{}
-			}
-		}
-	}
-	out := make([]string, 0, len(seen))
-	for p := range seen {
-		out = append(out, p)
-	}
-	sort.Strings(out)
-	return out
+	return clibase.ChangedPathsFromEdits(edits)
 }

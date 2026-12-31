@@ -8,7 +8,6 @@ import (
 
 	"gitslice.io/gitslice/cli/clibase"
 	"gitslice.io/gitslice/cli/internal/workspace"
-	"gitslice.io/gitslice/contracts/model"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -227,60 +226,18 @@ func SubmitActivePath(app clibase.App, deps Deps, ctx context.Context, conn *grp
 
 // StackEntryByChangesetSelector finds the entry in stack matching selector (full id, short handle, or prefix).
 func StackEntryByChangesetSelector(stack *corev1.ChangesetStack, selector string) *corev1.ChangesetStackEntry {
-	selector = strings.TrimSpace(selector)
-	if selector == "" || stack == nil {
-		return nil
-	}
-	for _, entry := range stack.Entries {
-		if entry == nil {
-			continue
-		}
-		if SameChangesetSelector(selector, entry.ChangesetId) {
-			return entry
-		}
-		if entry.Changeset != nil && SameChangesetSelector(selector, DisplayChangesetID(entry.Changeset)) {
-			return entry
-		}
-	}
-	return nil
+	return clibase.StackEntryByChangesetSelector(stack, selector)
 }
 
 // SameChangesetSelector reports whether two changeset selectors refer to the
 // same changeset (exact match or matching prefix body).
 func SameChangesetSelector(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	if a == b {
-		return true
-	}
-	aBody, aOK := changesetSelectorBody(a)
-	bBody, bOK := changesetSelectorBody(b)
-	if !aOK || !bOK {
-		return false
-	}
-	return strings.HasPrefix(aBody, bBody) || strings.HasPrefix(bBody, aBody)
-}
-
-func changesetSelectorBody(selector string) (string, bool) {
-	prefix, ok := model.ChangesetIDLookupPrefix(selector)
-	if !ok {
-		return "", false
-	}
-	return strings.TrimPrefix(prefix, "cs_"), true
+	return clibase.SameChangesetSelector(a, b)
 }
 
 // FirstRestackConflict returns the first changeset in entries whose current patchset carries conflicts.
 func FirstRestackConflict(entries []*corev1.Changeset) (*corev1.Changeset, *corev1.Patchset) {
-	for _, cs := range entries {
-		if cs == nil {
-			continue
-		}
-		if patchset := CurrentPatchset(cs); patchset != nil && len(patchset.Conflicts) > 0 {
-			return cs, patchset
-		}
-	}
-	return nil, nil
+	return clibase.FirstRestackConflict(entries)
 }
 
 // PromoteOpenChildrenOfSubmittedParents ensures open children whose parent in

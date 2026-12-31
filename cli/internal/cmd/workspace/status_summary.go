@@ -239,31 +239,7 @@ func changeCounts(c PathChange, color bool) string {
 
 // ChangedPathsFromEdits returns sorted unique slice paths touched by edits.
 func ChangedPathsFromEdits(edits []*corev1.FileEdit) []string {
-	seen := map[string]struct{}{}
-	for _, edit := range edits {
-		if edit == nil {
-			continue
-		}
-		switch edit.Op {
-		case "rename":
-			if edit.OldPath != "" {
-				seen[edit.OldPath] = struct{}{}
-			}
-			if edit.Path != "" {
-				seen[edit.Path] = struct{}{}
-			}
-		default:
-			if edit.Path != "" {
-				seen[edit.Path] = struct{}{}
-			}
-		}
-	}
-	out := make([]string, 0, len(seen))
-	for p := range seen {
-		out = append(out, p)
-	}
-	sort.Strings(out)
-	return out
+	return clibase.ChangedPathsFromEdits(edits)
 }
 
 // StackOutputFromProto converts a proto ChangesetStack to StackOutput.
@@ -345,95 +321,24 @@ func displayDependencyState(state string) string {
 // StackEntryByChangesetSelector locates a stack entry matching selector by full
 // ID, short ID, or handle prefix.
 func StackEntryByChangesetSelector(stack *corev1.ChangesetStack, selector string) *corev1.ChangesetStackEntry {
-	selector = strings.TrimSpace(selector)
-	if selector == "" || stack == nil {
-		return nil
-	}
-	for _, entry := range stack.Entries {
-		if entry == nil {
-			continue
-		}
-		if sameChangesetSelector(selector, entry.ChangesetId) {
-			return entry
-		}
-		if entry.Changeset != nil && sameChangesetSelector(selector, displayChangesetID(entry.Changeset)) {
-			return entry
-		}
-	}
-	return nil
-}
-
-func sameChangesetSelector(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	if a == b {
-		return true
-	}
-	aBody, aOK := changesetSelectorBody(a)
-	bBody, bOK := changesetSelectorBody(b)
-	if !aOK || !bOK {
-		return false
-	}
-	return strings.HasPrefix(aBody, bBody) || strings.HasPrefix(bBody, aBody)
-}
-
-func changesetSelectorBody(selector string) (string, bool) {
-	prefix, ok := model.ChangesetIDLookupPrefix(selector)
-	if !ok {
-		return "", false
-	}
-	return strings.TrimPrefix(prefix, "cs_"), true
+	return clibase.StackEntryByChangesetSelector(stack, selector)
 }
 
 // ExcludeChangesetIDsFromStack collects deduplicated changeset IDs from
 // currentChangesetID and every entry in stack.
 func ExcludeChangesetIDsFromStack(currentChangesetID string, stack *corev1.ChangesetStack) []string {
-	seen := make(map[string]struct{})
-	var ids []string
-	add := func(id string) {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return
-		}
-		if _, ok := seen[id]; ok {
-			return
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	add(currentChangesetID)
-	if stack != nil {
-		for _, entry := range stack.GetEntries() {
-			add(entry.GetChangesetId())
-			if entry.GetChangeset() != nil {
-				add(entry.GetChangeset().GetId())
-			}
-		}
-	}
-	return ids
+	return clibase.ExcludeChangesetIDsFromStack(currentChangesetID, stack)
 }
 
 // PrintOverlapWarnings writes deduplicated advisory overlap warnings to w in
 // compact summary form by default.
 func PrintOverlapWarnings(w io.Writer, warnings []OverlapWarningOutput) {
-	PrintOverlapWarningsVerbose(w, warnings, false)
+	clibase.PrintOverlapWarnings(w, warnings, false)
 }
 
 // PrintOverlapWarningsVerbose writes deduplicated advisory overlap warnings to
 // w, showing a single compact summary line by default and the full
 // per-changeset list when verbose is true.
 func PrintOverlapWarningsVerbose(w io.Writer, warnings []OverlapWarningOutput, verbose bool) {
-	items := make([]clibase.OverlapWarningItem, len(warnings))
-	for i, item := range warnings {
-		items[i] = clibase.OverlapWarningItem{
-			Kind:         item.Kind,
-			ID:           item.ID,
-			Owner:        item.Owner,
-			Message:      item.Message,
-			MatchedPaths: item.MatchedPaths,
-			Summary:      item.Summary,
-		}
-	}
-	clibase.PrintOverlapWarnings(w, items, verbose)
+	clibase.PrintOverlapWarnings(w, warnings, verbose)
 }

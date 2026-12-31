@@ -55,9 +55,9 @@ func (r Runner) PendingAgentRegistrationPath() string {
 func IsUserErrorCode(err error, code string) bool { return isUserErrorCode(err, code) }
 
 func WriteJSONFile(path string, v any, mode os.FileMode) error { return writeJSONFile(path, v, mode) }
-func CurrentPatchset(cs *corev1.Changeset) *corev1.Patchset    { return changeset.CurrentPatchset(cs) }
+func CurrentPatchset(cs *corev1.Changeset) *corev1.Patchset    { return clibase.CurrentPatchset(cs) }
 func ChangedPathsFromEdits(edits []*corev1.FileEdit) []string {
-	return changeset.ChangedPathsFromEdits(edits)
+	return clibase.ChangedPathsFromEdits(edits)
 }
 
 func SetOpenWebLoginBrowserForTest(fn func(string) error) func() {

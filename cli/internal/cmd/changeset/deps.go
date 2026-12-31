@@ -44,16 +44,7 @@ type SliceResolveOptions struct {
 
 // OverlapWarningOutput is the structured representation of an advisory overlap
 // warning emitted by gs create / gs cs create.
-type OverlapWarningOutput struct {
-	Kind         string   `json:"kind"`
-	ID           string   `json:"id"`
-	Owner        string   `json:"owner,omitempty"`
-	Pattern      string   `json:"pattern,omitempty"`
-	Message      string   `json:"message,omitempty"`
-	ExpiresAt    string   `json:"expires_at,omitempty"`
-	MatchedPaths []string `json:"matched_paths,omitempty"`
-	Summary      string   `json:"summary"`
-}
+type OverlapWarningOutput = clibase.OverlapWarningOutput
 
 // ShowOptions mirrors history.CommitShowOptions for `gs show <changeset>`.
 type ShowOptions struct {

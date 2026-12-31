@@ -22,15 +22,12 @@ type (
 	remoteWorkspaceFile       = worktree.RemoteFile
 	mergedWorkspaceFile       = worktree.MergedFile
 	workspaceSyncPlan         = worktree.SyncPlan
-	syncRegenerateTarget      = worktree.SyncRegenerateTarget
 	AncestorAgentGuide        = worktree.AncestorAgentGuide
 	workspaceAgentSetupOutput = worktree.AgentSetupOutput
-	hydrateResult             = worktree.HydrateResult
 	workspaceHydrator         = worktree.Hydrator
 	receivedCheckout          = worktree.ReceivedCheckout
 	snapshotEditsStats        = worktree.SnapshotEditsStats
 	editReview                = worktree.EditReview
-	editSource                = worktree.EditSource
 	workspaceEdits            = worktree.Edits
 	walkEditSource            = worktree.WalkEditSource
 	overlayEditSource         = worktree.OverlayEditSource
@@ -142,10 +139,7 @@ func workspaceConflictPaths(conflicts []WorkspaceConflict) []string {
 }
 func hasWorkspaceConflictMarkers(data []byte) bool { return worktree.HasConflictMarkers(data) }
 
-func recordSyncRecheck(plan *workspaceSyncPlan, targetPath string, checks []string) {
-	worktree.RecordSyncRecheck(plan, targetPath, checks)
-}
-func (r Runner) runSyncRegenerators(ctx context.Context, ws WorkspaceConfig, root string, targets []syncRegenerateTarget, plan *workspaceSyncPlan) ([]string, error) {
+func (r Runner) runSyncRegenerators(ctx context.Context, ws WorkspaceConfig, root string, targets []worktree.SyncRegenerateTarget, plan *workspaceSyncPlan) ([]string, error) {
 	return worktree.RunSyncRegenerators(ctx, ws, root, targets, plan)
 }
 
@@ -159,10 +153,7 @@ func writeReadOnlyGuideFile(destPath string, data []byte) error {
 	return worktree.WriteReadOnlyGuideFile(destPath, data)
 }
 
-func (r Runner) hydrateListing(ctx context.Context, conn *grpc.ClientConn, root string, ws WorkspaceConfig, checkout *receivedCheckout, cache *clientcache.ObjectCache) (hydrateResult, error) {
-	return worktree.HydrateListing(ctx, conn, root, ws, checkout, cache)
-}
-func hydrateListing(ctx context.Context, conn *grpc.ClientConn, root string, ws WorkspaceConfig, checkout *receivedCheckout, cache *clientcache.ObjectCache) (hydrateResult, error) {
+func (r Runner) hydrateListing(ctx context.Context, conn *grpc.ClientConn, root string, ws WorkspaceConfig, checkout *receivedCheckout, cache *clientcache.ObjectCache) (worktree.HydrateResult, error) {
 	return worktree.HydrateListing(ctx, conn, root, ws, checkout, cache)
 }
 
@@ -188,7 +179,7 @@ func (r Runner) snapshotEdits(ctx context.Context, conn *grpc.ClientConn, cfg Us
 func (r Runner) snapshotEditsAgainstBase(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, base BaseSnapshot, upload bool) ([]*corev1.FileEdit, map[string]workingFile, error) {
 	return worktree.SnapshotEditsAgainstBase(ctx, r.worktreeHost(), conn, cfg, ws, base, upload)
 }
-func (r Runner) snapshotEditsFromSourceWithStats(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, source editSource, base BaseSnapshot, upload bool, hashConcurrency, uploadConcurrency int, review func(workspaceEdits) error) (workspaceEdits, snapshotEditsStats, error) {
+func (r Runner) snapshotEditsFromSourceWithStats(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, source worktree.EditSource, base BaseSnapshot, upload bool, hashConcurrency, uploadConcurrency int, review func(workspaceEdits) error) (workspaceEdits, snapshotEditsStats, error) {
 	return worktree.SnapshotEditsFromSourceWithStats(ctx, r.worktreeHost(), conn, cfg, ws, source, base, upload, hashConcurrency, uploadConcurrency, review)
 }
 func (r Runner) stackSnapshotThroughChangesetFromBase(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, ws WorkspaceConfig, base BaseSnapshot, stack *corev1.ChangesetStack, throughChangesetID string) (BaseSnapshot, error) {
@@ -215,7 +206,7 @@ func validateExcludePatterns(raw []string) ([]string, error) {
 func filterExcludedWorkspaceEdits(ws WorkspaceConfig, found workspaceEdits, patterns []string) workspaceEdits {
 	return worktree.FilterExcludedWorkspaceEdits(ws, found, patterns)
 }
-func (r Runner) editSourceFor(ws WorkspaceConfig) (editSource, error) {
+func (r Runner) editSourceFor(ws WorkspaceConfig) (worktree.EditSource, error) {
 	return worktree.EditSourceFor(r.worktreeHost(), ws)
 }
 func (r Runner) lazyLayerEditSourceFor(ws WorkspaceConfig, ancestorEdits []*corev1.FileEdit) (*daemonLayerView, overlayEditSource, bool, error) {

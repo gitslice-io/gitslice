@@ -28,14 +28,7 @@ type LocalEdits struct {
 
 // OverlapWarningOutput is the structured representation of an advisory peer
 // open-draft overlap warning emitted by `gs diff`.
-type OverlapWarningOutput struct {
-	Kind         string   `json:"kind"`
-	ID           string   `json:"id"`
-	Owner        string   `json:"owner,omitempty"`
-	Message      string   `json:"message,omitempty"`
-	MatchedPaths []string `json:"matched_paths,omitempty"`
-	Summary      string   `json:"summary"`
-}
+type OverlapWarningOutput = clibase.OverlapWarningOutput
 
 // Deps supplies host CLI callbacks that are not on clibase.App so package
 // history stays isolated from root cli and sibling command packages.

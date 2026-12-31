@@ -148,25 +148,9 @@ func (r Runner) changesetDeps() changeset.Deps {
 			}
 			return changesetLazyAdapter{r: r, lw: lw}, nil
 		},
-		LoadBaseSnapshotForHooks: r.loadWorkspaceBaseSnapshotForHooks,
-		RunWorkspaceHooks:        r.runWorkspaceHooks,
-		CollectPathOverlapWarnings: func(ctx context.Context, conn *grpc.ClientConn, cfg UserConfig, sliceRef *corev1.SliceRef, targetPaths, excludeChangesetIDs []string) []changeset.OverlapWarningOutput {
-			warnings := r.collectPathOverlapWarnings(ctx, conn, cfg, sliceRef, targetPaths, excludeChangesetIDs)
-			out := make([]changeset.OverlapWarningOutput, len(warnings))
-			for i, w := range warnings {
-				out[i] = changeset.OverlapWarningOutput{
-					Kind:         w.Kind,
-					ID:           w.ID,
-					Owner:        w.Owner,
-					Pattern:      w.Pattern,
-					Message:      w.Message,
-					ExpiresAt:    w.ExpiresAt,
-					MatchedPaths: w.MatchedPaths,
-					Summary:      w.Summary,
-				}
-			}
-			return out
-		},
+		LoadBaseSnapshotForHooks:   r.loadWorkspaceBaseSnapshotForHooks,
+		RunWorkspaceHooks:          r.runWorkspaceHooks,
+		CollectPathOverlapWarnings: r.collectPathOverlapWarnings,
 		CaptureLocalAttestations: func(ctx context.Context, opts clibase.Options, ws WorkspaceConfig, changedPaths []string) ([]*corev1.LocalCheckAttestation, error) {
 			return workflow.CaptureLocalAttestations(r.asApp(), ctx, opts, ws, changedPaths)
 		},

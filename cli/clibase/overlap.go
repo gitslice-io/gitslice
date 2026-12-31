@@ -9,17 +9,24 @@ import (
 	"gitslice.io/gitslice/contracts/model"
 )
 
-// OverlapWarningItem is the minimal common view of an advisory peer draft
-// overlap warning shared across workspace, changeset, history, and intent
-// commands for deduplication and compact/verbose rendering.
-type OverlapWarningItem struct {
-	Kind         string
-	ID           string
-	Owner        string
-	Message      string
-	MatchedPaths []string
-	Summary      string
+// OverlapWarningOutput is the canonical structured representation of an
+// advisory peer draft overlap warning shared across workspace, changeset,
+// history, and intent commands for JSON serialization, deduplication, and
+// compact/verbose terminal rendering.
+type OverlapWarningOutput struct {
+	Kind         string   `json:"kind"`
+	ID           string   `json:"id"`
+	Owner        string   `json:"owner,omitempty"`
+	Pattern      string   `json:"pattern,omitempty"`
+	Message      string   `json:"message,omitempty"`
+	ExpiresAt    string   `json:"expires_at,omitempty"`
+	MatchedPaths []string `json:"matched_paths,omitempty"`
+	Summary      string   `json:"summary"`
 }
+
+// OverlapWarningItem aliases OverlapWarningOutput for backwards compatibility
+// with callers written against the earlier unannotated type name.
+type OverlapWarningItem = OverlapWarningOutput
 
 // DeduplicateOverlapWarnings collapses duplicate overlap warnings referring to
 // the same peer changeset (or identical summary when ID is empty), preserving

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gitslice.io/gitslice/cli/internal/transfer"
 )
 
 func TestRequiredCommandMessageRejectsNonInteractiveEmptyValue(t *testing.T) {
@@ -44,7 +46,7 @@ func TestWriteCaptureDiagnosticsReportsPhaseTimingsAndCounts(t *testing.T) {
 				WalkDuration: 2 * time.Millisecond,
 				HashDuration: 3 * time.Millisecond,
 			},
-			Blobs: blobAttachStats{
+			Blobs: transfer.AttachStats{
 				RequiredBlobs:  6,
 				AvailableBlobs: 2,
 				UploadedBlobs:  4,
