@@ -84,10 +84,13 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 	const coreMod = "gitslice.io/gitslice/core"
 	concreteObjectStoreDrivers := []string{
 		coreMod + "/objectstore/filesystem",
-		srvMod + "/internal/objectstore/r2",
 		coreMod + "/objectstore/cache",
 		coreMod + "/objectstore/packed",
 		coreMod + "/objectstore/latency",
+	}
+	isConcreteObjectStoreDriver := func(imp string) bool {
+		return slices.Contains(concreteObjectStoreDrivers, imp) ||
+			strings.HasPrefix(imp, srvMod+"/internal/objectstore/")
 	}
 
 	pkgs := listModulePackages(t, serverDir)
@@ -132,7 +135,7 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 					if (rel == "postgres" || rel == "storage") && imp == coreMod+"/objectstore/packed" {
 						continue
 					}
-					if slices.Contains(concreteObjectStoreDrivers, imp) {
+					if isConcreteObjectStoreDriver(imp) {
 						t.Errorf("driver leak: %s must use core/objectstore interface instead of %s", pkg.ImportPath, imp)
 					}
 				}
@@ -148,7 +151,7 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 				if imp == srvMod ||
 					strings.HasPrefix(imp, srvMod+"/cmd/") ||
 					imp == srvMod+"/postgres" || strings.HasPrefix(imp, srvMod+"/postgres/") ||
-					slices.Contains(concreteObjectStoreDrivers, imp) {
+					isConcreteObjectStoreDriver(imp) {
 					t.Errorf("layer violation: %s must not import %s", pkg.ImportPath, imp)
 				}
 			}
@@ -202,8 +205,12 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 		stdlibOnlyLeafPkgs := map[string]bool{
 			"authctx":            true,
 			"internal/activity":  true,
+			"internal/doorbell":  true,
+			"internal/logging":   true,
+			"internal/metrics":   true,
 			"internal/outbound":  true,
 			"internal/pubsub":    true,
+			"internal/ratelimit": true,
 			"internal/requestid": true,
 			"internal/secretbox": true,
 			"internal/sqldb":     true,
@@ -216,8 +223,11 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 			}
 		}
 		minimalLeafPkgs := map[string]bool{
+			"internal/analytics": true,
+			"internal/avatar":    true,
 			"internal/bgloop":    true,
 			"internal/lru":       true,
+			"internal/markdown":  true,
 			"internal/runnerhub": true,
 		}
 		if minimalLeafPkgs[rel] {
@@ -239,7 +249,7 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 		}
 	}
 
-	// 4b. Registered isolated service domain packages must stay extracted.
+	// 4b. Registered isolated service domain packages and leaf packages must stay extracted.
 	for _, domainPkg := range []string{
 		"service/cache",
 		"service/codeintel",
@@ -250,6 +260,29 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 	} {
 		if !seenServerPkgs[domainPkg] {
 			t.Errorf("service domain isolation violation: expected isolated package %s/%s to exist", srvMod, domainPkg)
+		}
+	}
+	for _, leafPkg := range []string{
+		"authctx",
+		"internal/activity",
+		"internal/doorbell",
+		"internal/logging",
+		"internal/metrics",
+		"internal/outbound",
+		"internal/pubsub",
+		"internal/ratelimit",
+		"internal/requestid",
+		"internal/secretbox",
+		"internal/sqldb",
+		"internal/analytics",
+		"internal/avatar",
+		"internal/bgloop",
+		"internal/lru",
+		"internal/markdown",
+		"internal/runnerhub",
+	} {
+		if !seenServerPkgs[leafPkg] {
+			t.Errorf("architecture guard drift: expected leaf package %s/%s to exist", srvMod, leafPkg)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(serverDir, "internal", "codeintel")); err == nil {
@@ -417,6 +450,9 @@ func TestServerPackageWiringOnlyInvariants(t *testing.T) {
 			}
 			if impPath == "gitslice.io/gitslice/server/postgres" && name != "server.go" {
 				t.Errorf("server/%s must not import server/postgres (only composition root server.go may)", name)
+			}
+			if strings.HasPrefix(impPath, "gitslice.io/gitslice/server/internal/objectstore/") && name != "config.go" && name != "infra.go" {
+				t.Errorf("server/%s must not import concrete objectstore driver %s (only config.go and infra.go may)", name, impPath)
 			}
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
