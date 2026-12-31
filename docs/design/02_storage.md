@@ -429,16 +429,23 @@ land as paired `0080+` migration files (enforced offline by
 - `changeset_stacks`, `changeset_stack_entries`
 - `changeset_collaborators`
 
-### 6.5 Agents, CI Checks, Secrets, Automations & Feedback
-- `agent_daemons`, `daemon_slice_exposures`
-- `check_runs` (completed logs archived to `ObjectStore` via `log_object_key`),
-  `check_run_logs` (active streaming log chunks), `patchset_secret_allowances`,
+### 6.5 Runners, Checks, Secrets, Workflows v2 & Feedback
+- `runners`, `account_runner_pools`, `slice_runner_pools`, `runner_slice_exposures`
+- `validation_subjects`, `check_requirement_sets`, `check_requirements`,
+  `check_verdicts`, `check_evidence`, `patchset_secret_allowances`,
   `patchset_ci_allowances`
 - `secrets`, `secret_slices`, `secret_paths`
-- `webhook_events` (internal event log), `automation_runs` / `trigger_runs`
-  (specs, payloads/state/outputs, and completed logs offloaded to `ObjectStore`
-  via `spec_object_key`, `data_object_key`, and `log_object_key`),
-  `automation_run_logs` / `trigger_run_logs`
+- `workflow_revisions`, `workflow_definitions`, `workflow_definition_triggers`,
+  `workflow_definition_checks`, `workflow_definition_problems`,
+  `workflow_schedules`, `workflow_inbound_webhooks`, `workflow_slice_grants`,
+  `workflow_events`, `workflow_event_dedupes`, `scheduler_watermarks`,
+  `scheduler_alarm_claims`, `workflow_invocations`, `workflow_runs`,
+  `workflow_execution_leases`, `concurrency_reservations`,
+  `workflow_run_outputs`, `workflow_run_logs`, `workflow_run_artifacts`,
+  `staged_codeintel_uploads`, `workflow_caches` (with large completed logs and
+  artifacts offloaded to `ObjectStore`, and local SSD read caching for
+  immutable prefixes via `GITSLICE_OBJECT_DISK_CACHE_DIR` /
+  `GITSLICE_OBJECT_DISK_CACHE_BYTES=4GiB`)
 - `notifications`
 - `feedback`
 

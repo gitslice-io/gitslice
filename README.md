@@ -256,10 +256,10 @@ Gitslice itself is organized into disjoint public slices so contributors and cod
 | **[`gitslice/vfs`](https://gitslice.io/slices/gitslice/vfs)** | `//gitslice/vfs` | Independently released Go Versioned File System library (`gitslice.io/gitslice/vfs`) |
 | **[`gitslice/client`](https://gitslice.io/slices/gitslice/client)** | `//gitslice/client` | Independently released Go client/workspace/lazyfs/FUSE/NFS libraries (`gitslice.io/gitslice/client*`) |
 | **[`gitslice/web`](https://gitslice.io/slices/gitslice/web)** | `//gitslice/web` | TanStack Start / React / Vite web app, `/doc`, and `/blogs` |
-| **[`gitslice/workers`](https://gitslice.io/slices/gitslice/workers)** | `//gitslice/workers` | Hosted edge Workers (`automation-dispatch` + pure-stdlib `gs-exec`, `doorbell`, `edge-cache`) |
+| **[`gitslice/workers`](https://gitslice.io/slices/gitslice/workers)** | `//gitslice/workers` | Hosted edge Workers (`workflow-dispatch` + pure-stdlib `gs-exec`, `doorbell`, `edge-cache`) |
 | **[`gitslice/plugins`](https://gitslice.io/slices/gitslice/plugins)** | `//gitslice/plugins` | Official coding-agent plugin bundle (Claude Code, Codex, Antigravity, OpenCode, Pi) |
 | **[`gitslice/deploy`](https://gitslice.io/slices/gitslice/deploy)** | `//gitslice/src/deploy` | Self-hosted Docker Compose + Caddy and Kubernetes Helm chart |
-| **[`gitslice/automations`](https://gitslice.io/slices/gitslice/automations)** | `//gitslice/automations` | Official first-party reusable automation templates (Slack, GitHub Actions, Linear, Vercel, Cloudflare) |
+| **[`gitslice/templates`](https://gitslice.io/slices/gitslice/templates)** | `//gitslice/templates` | Official first-party reusable v2 workflow templates (Slack, GitHub Actions, Linear, Vercel, Cloudflare, SCIP) |
 
 ## Where the Source Lives
 
@@ -274,7 +274,7 @@ Every change lands on Gitslice first and is continuously mirrored onto `main` he
 ## Learn More
 
 - **Start:** [gitslice.io/doc](https://gitslice.io/doc) · [CoW workspaces benchmark](https://gitslice.io/blogs/cow-shared-storage-workspaces) · [GitHub follower & PRs](https://gitslice.io/blogs/slice-git-mirrors) · [Self-hosting guide](https://gitslice.io/blogs/self-hosting-agent-scale) · [llms.txt](https://gitslice.io/llms.txt)
-- **Design docs:** [conflict resolution & merge rules](docs/design/07_conflict_resolution.md) · [Git mirrors & follower mode](docs/design/35_git_mirrors.md) · [lazy workspaces](docs/design/30_lazy_workspaces.md) · [CLI & `gs mcp`](docs/design/04_cli_design.md) · [automations & CI](docs/design/34_automations.md) · [benchmarks](docs/design/28_benchmarks.md)
+- **Design docs:** [conflict resolution & merge rules](docs/design/07_conflict_resolution.md) · [Git mirrors & follower mode](docs/design/35_git_mirrors.md) · [lazy workspaces](docs/design/30_lazy_workspaces.md) · [CLI & `gs mcp`](docs/design/04_cli_design.md) · [workflows & checks](docs/design/34_workflows_and_checks.md) · [benchmarks](docs/design/28_benchmarks.md)
 - **Feedback:** `gs feedback "what went wrong or would help"`
 
 ## License

@@ -1,7 +1,6 @@
 # Workflows & Checks Architecture (v2)
 
-> **Status:** Frozen Phase 0 specification (supersedes `34_automations.md`).
-> **Core Principle:** **Workflows run. Checks gate.**
+> **Core Principle:** **Workflows run. Checks gate.** (Supersedes `34_automations.md`.)
 
 This document specifies Gitslice's unified Workflows & Checks platform architecture across YAML configuration (`version: 2`), protobuf/RPC contracts, portable multi-database persistence (PostgreSQL, MySQL 8.4+, TiDB), distributed execution, submit validation, self-hosted & hosted runners, CLI, MCP, and Web UI.
 
@@ -12,7 +11,7 @@ This document specifies Gitslice's unified Workflows & Checks platform architect
 Gitslice retires `Automation` and `Trigger` completely and exposes **two orthogonal server primitives** (distinct from local workspace `hooks:` and coding-agent `agent:` hints):
 
 1. **Workflow (`WorkflowDefinition` / `WorkflowRevision` / `WorkflowInvocation` / `WorkflowRun`):**
-   The single server-side executable unit (CI tests, linters, external CI bridges, multi-step deploy pipelines, cron jobs, inbound webhooks, manual ops runbooks, BYOA coding agents). Every execution attempt produces a `WorkflowRun` (`run_<id>`) with one log store, one artifact model, one lease/fencing protocol, and one `/runs/<run_id>` inspection view.
+   The single server-side executable unit (CI tests, linters, external CI bridges, multi-step deploy pipelines, cron jobs, inbound webhooks, manual ops runbooks, BYOA coding agents). Every execution attempt produces a `WorkflowRun` (`wrun_<id>`, with `run_<id>` compatibility) with one log store, one artifact model, one lease/fencing protocol, and one `/runs/<run_id>` inspection view.
 2. **Check (`ValidationSubject` / `CheckRequirementSet` / `CheckRequirement` / `CheckVerdict` / `CheckEvidence`):**
    A pure, versioned submit gate attached to a `ValidationSubject` (`patchset`, `speculative_batch`, or `merge_candidate`), backed by append-only `CheckEvidence` with strict provenance (`platform_execution`, `runner_execution`, `user_attestation`, `external_attestation`, `administrative_override`). Checks are **not** a second execution engine or log store.
 

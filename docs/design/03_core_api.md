@@ -304,10 +304,10 @@ Folder policy inspection, account workflow catalog discovery, slice-binding gran
   Read/log/artifact/cancel/rerun authorization flows through centralized
   `svckit.RunAuthorizer` (`RunAccess`).
 
-### 3.14 `AutomationRunService` (`proto/core/v1/automation.proto`)
-Run-token-authenticated callbacks used by `//gitslice/workers/automation-dispatch/`
-Dynamic Workers, `BashRunner` containers (`gs-exec`), and BYOA runners during an
-active automation run:
+### 3.14 `WorkflowRunService` (`proto/core/v1/workflow.proto`)
+Run-token-authenticated callbacks used by `//gitslice/workers/workflow-dispatch/`
+Dynamic Workers, `BashRunner` containers (`gs-exec` / `gs-run`), and BYOA
+runners during an active workflow run:
 
 - Run lifecycle & logging: `StartRun`, `StartCallback`, `FinishRun`,
   `AppendRunLog`, `GetRunState`, `SetRunState`, `SetRunDetailsUrl`,

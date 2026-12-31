@@ -51,11 +51,11 @@ secret
 
 | Consumer | Folder it asks for |
 | --- | --- |
-| A CI check (`action.bash`) | The folder of the `automations.yaml` that defines it: the directory part of the check id (`web/build` → `//<account>/web`; a root check `test` → `//<account>`) |
+| A CI check (`checks:` in `.gitslice/config.yaml`) | The folder of the `.gitslice/config.yaml` that defines it: the directory part of the check id (`web/build` → `//<account>/web`; a root check `test` → `//<account>`) |
 | Masking a check's output | The same folder as the check |
 | `gs secret env` | The folder that holds the template, or `--path` |
 | `RevealSliceSecrets` (older CLIs) | The slice's included paths (see Compatibility) |
-| Automations | The folder of the `automations.yaml` (sealed behind Gate by default in `worker` and `http-gate` `bash` actions; [34_automations.md](34_automations.md)) |
+| Workflows (`.gitslice/workflows/*.yaml`) | The folder of the workflow definition (sealed behind Gate by default in `worker` and `http-gate` `bash` runs; [34_workflows_and_checks.md](34_workflows_and_checks.md)) |
 
 A check therefore gets the same secrets whichever slice's change ran it. Before,
 it got the secrets of the changeset's slice.
@@ -77,9 +77,10 @@ Exposure is what users need to understand. A secret at path `P` reaches:
 
 - the CI daemon of every slice whose changes run a check defined at or below
   `P`;
-- every writer who can land, or open a changeset with, an `automations.yaml` at
-  or below `P`: the writers of every slice that includes `P`, a folder above it,
-  or a folder inside it. Such a writer can add a check that prints the value.
+- every writer who can land, or open a changeset with, a `.gitslice/config.yaml`
+  or `.gitslice/workflows/*.yaml` at or below `P`: the writers of every slice
+  that includes `P`, a folder above it, or a folder inside it. Such a writer can
+  add a check that prints the value.
 
 This is wider than a slice scope was: a writer of a slice that includes only
 `//acme/services/billing` can read a secret at `//acme/services`. The account's
@@ -87,10 +88,10 @@ admins still decide all of it, because only they create slices, change their
 included paths and choose their CI daemons. The web form, `gs help secrets`,
 the Secrets doc and `SecretScope`'s proto comment say this next to the path
 picker. Edits under `.gitslice/` require account-admin approval at submit time
-(see [34_automations.md](34_automations.md)), and unapproved draft patchsets
-touching `.gitslice/` or authored by non-writers withhold CI secrets until an
-eligible reviewer allows them (`AllowPatchsetSecrets` / `gs auto allow`, see
-[34_automations.md](34_automations.md)).
+(see [34_workflows_and_checks.md](34_workflows_and_checks.md)), and unapproved
+draft patchsets touching `.gitslice/` or authored by non-writers withhold CI
+secrets until an eligible reviewer allows them (`AllowPatchsetSecrets` /
+`gs cs allow-secrets`, see [34_workflows_and_checks.md](34_workflows_and_checks.md)).
 
 ## Storage
 
@@ -331,12 +332,12 @@ Both ends replace secret values with `***` in a check's log and summary
 ## Security Enforcement & Future Work
 
 - **`.gitslice/` approval & draft secret gating:** `.gitslice/` edits require
-  account-admin approval at submit (`server/service/automation_submit.go`), and
-  unapproved draft patchsets touching `.gitslice/` or authored by non-writers
-  withhold CI secrets until allowed via `AllowPatchsetSecrets` / `gs auto allow`
-  (`server/service/check_secrets.go`).
-- **Automations:** Folder-scoped `.gitslice/config.yaml` (`automations:` / `checks:` and split `.gitslice/automations/*.yaml`) runs read secrets
-  at their defining folder ([34_automations.md](34_automations.md)).
+  account-admin approval at submit, and unapproved draft patchsets touching
+  `.gitslice/` or authored by non-writers withhold CI secrets until allowed via
+  `AllowPatchsetSecrets` / `gs cs allow-secrets`.
+- **Workflows & Checks:** Folder-scoped `.gitslice/config.yaml` (`checks:`) and
+  `.gitslice/workflows/*.yaml` runs read secrets at their defining folder
+  ([34_workflows_and_checks.md](34_workflows_and_checks.md)).
 - **Encryption AAD:** Ciphertexts use `enc:v2:` AES-GCM with AAD binding
   (`server/internal/secretbox/secretbox.go`).
 

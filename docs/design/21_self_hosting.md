@@ -94,13 +94,16 @@ Production deployments, manual operational runbooks (`//gitslice/ops/.gitslice/w
   3. `rollback-server-vm` re-points `/opt/gitslice/current` to a previous
      release SHA and restarts `gitslice-server` (migrations stay forward-only
      and expand-and-contract).
-- **Web App & Cloudflare Workers (`web/`, `workers/automation-dispatch/`, `workers/doorbell/`, `workers/edge-cache/`):**
-  - `deploy-web` (`on: [push, manual]`, `paths: [web/**]`), `rollback-web`,
+- **Web App & Cloudflare Workers (`web/`, `workers/workflow-dispatch/`, `workers/doorbell/`, `workers/edge-cache/`):**
+  - `deploy-web` (`on: { push, manual }`, `paths: [web/**]`), `rollback-web`,
     `deploy-dispatcher`, `deploy-dispatcher-images`, `deploy-doorbell`,
     `deploy-edge-cache`, `sync-edge-cache-secret`, and `cloudflare-selftest` run
-    `.gitslice/ops/cloudflare.sh` on `runs_on: [prod-vm]` with
+    on `runs_on: { self_hosted: [prod-vm], host_exec: true }` with
     `CLOUDFLARE_API_TOKEN` and per-worker concurrency groups so unrelated
-    deploys never block each other.
+    deploys never block each other. Post-deploy smoke probes verify Worker
+    health/rollout convergence and VM activation verifies ConnectRPC
+    `ResolveSlice` + external HTTPS health with automatic nginx rollback on
+    failure.
 - **Per-account ref migration, rehearsal & freeze (`ops/account-ref-rehearsal`, `ops/account-ref-migrate`, `ops/apply-vm-config`):**
   - `gitslice-server` exposes `-migrate-account-refs`, `-rollback-account-ref`,
     and `-fail-stale-git-imports` (`-min-stale-import-age`, plus
@@ -111,9 +114,13 @@ Production deployments, manual operational runbooks (`//gitslice/ops/.gitslice/w
     verification and zero-write staging rehearsals against restored R2 backups
     (orchestrated via `//gitslice/ops/vm/account-ref-migration.sh`).
   - `ops/vm/server.env.template` and `ops/vm/apply-vm-config.sh` manage
-    `GITSLICE_FREEZE_GLOBAL_REF` (default `false`), support `--force-recycle`
-    for same-release blue/green slot recycling, and verify active server slot
-    health and live environment parity on slots `8081` and `8082`.
+    `GITSLICE_FREEZE_GLOBAL_REF` (enabled for Phase 3B freeze), local SSD
+    object caching (`GITSLICE_OBJECT_DISK_CACHE_DIR=/var/lib/gitslice/object-cache`,
+    `GITSLICE_OBJECT_DISK_CACHE_BYTES=4GiB`), and `--force-recycle` for
+    same-release blue/green slot recycling with active slot health and live
+    environment parity checks on slots `8081` and `8082`. R2 lifecycle rules
+    expire v2 workflow caches (14d), staged CodeIntel uploads (3d), workflow
+    artifacts (30d), and workflow/check logs (90d).
 
 ## Third-Party Self-Hosting (`deploy/`)
 
@@ -195,7 +202,7 @@ The deploy path remains operable even if Gitslice production is unavailable:
   run `/opt/gitslice/bin/activate.sh` (or `/opt/gitslice/bin/rollback.sh`) over
   SSH on the production VM.
 - **Web / Worker hotfix:** Run `wrangler deploy` locally from `web/`,
-  `workers/automation-dispatch/`, `workers/doorbell/`, or `workers/edge-cache/`
+  `workers/workflow-dispatch/`, `workers/doorbell/`, or `workers/edge-cache/`
   with operator credentials or a local `.env.prod`.
 - **Reconciliation:** After any break-glass change, land the same change as a
   normal Gitslice changeset so `gitslice/gitslice` stays the canonical source of

@@ -1,6 +1,6 @@
 # Protobuf Agent Guide (`proto/`)
 
-Scoped rules for `gitslice.io/gitslice/proto` (`proto/core/v1` API and `proto/config/v1` `.gitslice/*.yaml` schemas).
+Scoped rules for `gitslice.io/gitslice/proto` (`proto/core/v1` API and `proto/config/{v1,v2}` `.gitslice/*.yaml` schemas).
 
 - **Pure leaf & wire compatibility:** `proto/` must have zero internal Gitslice imports and preserve `WIRE_JSON` backwards compatibility (enforced by `buf breaking` in CI).
 - **Never hand-edit generated stubs:** do not edit `*.pb.go` or `*.connect.go` by hand. Follow [../.agents/skills/proto-change/SKILL.md](../.agents/skills/proto-change/SKILL.md) and run from `gitslice/src/`:

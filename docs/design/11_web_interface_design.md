@@ -91,7 +91,7 @@ The app uses a **single-column top-bar shell** with **no persistent sidebar**:
   - `BrandMark` + Gitslice home link (`useHomeTarget`).
   - Primary nav items: **Home**, **Changesets** (signed in), **Connect GitHub**
     (signed in), **Docs**, **Blog**, plus a global `Cmd+K` Command + SCIP Symbol
-    Palette (`TopBarSearch` / `CommandPalette`, including bare `arun_`/`run_`
+    Palette (`TopBarSearch` / `CommandPalette`, including bare `wrun_`/`run_`
     run jumps and account workflow search).
   - Right controls: `AccountSwitcher` (persisted via `localStorage` and URL
     context), `NotificationCenter` bell (persisted notifications + live pending
@@ -131,8 +131,8 @@ The app uses a **single-column top-bar shell** with **no persistent sidebar**:
 | `/slices/$account/$slice/releases` | `publicAppRoute` | Public | `SliceReleasesPage` | Native slice tags, releases, and downloadable release assets |
 | `/slices/$account/$slice/settings` | `appRoute` | Auth | `SliceSettingsPage` | Slice administration panels (SSR prefetches slice + `sliceGitMirrorQuery`) |
 | `/changesets` | `publicAppRoute` | Public | `ChangesetsPage` | Cross-account personal inbox (`all_accessible`) when `?slice=` is omitted; account-aggregated across `<account>` on `<account>/home` (`?exact=1` for home only); single-slice view on child slices (SSR prefetches `changesetsListQuery`) |
-| `/cs/$id` | `publicAppRoute` | Public | `ChangesetDetailPage` | Decision-first changeset review bar, linked issues strip, Files changed / Discussion & Reviews tabs, patchset versions, checks & explicit Allow secrets gate, attached agent transcripts (SSR via `loadChangesetDetail`, OpenGraph `changesetHead`) |
-| `/runs/$runId` | `publicAppRoute` | Public | `RunDetailPage` (`run-detail/`) | Canonical detail view for both automation runs (`arun_...`) and check runs (`run_...`) with per-source push streaming logs (8-log admission), declared `pipeline_steps` (including skipped steps), provenance (`config_file@definition_commit`, `runner_daemon_id`, `rerun_of`, `is_preview`, clickable `target_slice_handle`, `pinned_commit_id`), artifacts, inputs/outputs, and Cancel/Rerun controls |
+| `/cs/$id` | `publicAppRoute` | Public | `ChangesetDetailPage` | Decision-first changeset review bar, compact semantic `ImpactCard` (changed symbols, signature diffs, downstream directories, peer open-changeset reference overlap alerts), linked issues strip, Files changed / Discussion & Reviews tabs, patchset versions, checks & explicit Allow secrets gate, attached agent transcripts (SSR via `loadChangesetDetail`, OpenGraph `changesetHead`) |
+| `/runs/$runId` | `publicAppRoute` | Public | `RunDetailPage` (`run-detail/`) | Canonical detail view for v2 `WorkflowRun` executions (`wrun_...`) with per-source push streaming logs (8-log admission, `log_after_seq` + `run.log.gap`), declared `pipeline_steps` (including skipped steps), provenance (`config_file@definition_commit`, `runner_daemon_id`, `rerun_of`, `is_preview`, clickable `target_slice_handle`, `pinned_commit_id`), artifacts, inputs/outputs, and Cancel/Rerun controls |
 | `/search` | `publicAppRoute` | Public | `SearchPage` | Full-text, frontmatter (`fm:`), and compiler-precise SCIP symbol (`sym:`, `kind:`) search |
 | `/doc`, `/doc/$section` | `publicAppRoute` | Public | `DocPage` | Built-in product, Search & Code Intel, and CLI documentation |
 | `/blogs`, `/blogs/$slug` | `publicAppRoute` | Public | `BlogListPage` / `BlogPostPage` | Product blog listing and articles |
@@ -276,16 +276,15 @@ and provides full review workflows for signed-in users:
   editing, account slices, members/invitations/groups (`AccountPeople.tsx`,
   `PendingInvitations.tsx`), account-level runner pool
   (`AccountRunnerPanel.tsx`), and registered runners (`RunnersList.tsx`).
-- **`/runs/$runId`** (`RunDetailPage` + `web/src/routes/run-detail/{RunDetailShared,AutomationRunDetailView,CheckRunDetailView}.tsx`):
-  Canonical lazy-loaded run detail page for both automation runs (`arun_...` via
-  `api.getAutomationRun` + `WatchEvents`) and check runs (`run_...` via
-  `api.getCheckRun` + `streamCheckRun`), supporting direct deep-linking,
-  SSR-safe ticking elapsed duration (`LiveElapsedDuration`), `AutomationRunLog`
-  (stick-to-bottom scroll, copy/download, `RunArtifactsStrip`, pipeline child
-  `/runs/<step_id>` links), bidirectional `arun_...` <-> `run_...` links,
-  Cancel (active `arun_...`), and Rerun. Surfaced via `Open run` permalinks
-  across `AutomationsChecksPanel`, `PolicyAutomationsTab`, and
-  `RunAutomationModal`.
+- **`/runs/$runId`** (`RunDetailPage` + `web/src/routes/run-detail/`):
+  Canonical lazy-loaded run detail page for unified v2 `WorkflowRun` executions
+  (`wrun_...` via `WorkflowService.GetRun` + `WatchEvents`), supporting direct
+  deep-linking, SSR-safe ticking elapsed duration (`LiveElapsedDuration`),
+  sequenced live log streaming (stick-to-bottom scroll, copy/download,
+  `RunArtifactsStrip`, pipeline child `/runs/<step_id>` links), Cancel, and
+  Rerun (including single-step retries). Public SSR HTML responses use
+  version-stamped `caches.default` keys via `CF_VERSION_METADATA.id`
+  (`x-gitslice-page-cache-build`) to prevent post-deploy asset skew.
 - **`/runners/$daemonId`** (`RunnerStatsPage`): Dedicated runner throughput,
   pass/error rate, queue and execution latency percentiles (p50/p95), time-series
   chart, and per-check breakdown backed by `RunnerService.GetRunnerStats`.

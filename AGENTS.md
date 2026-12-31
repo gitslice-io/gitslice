@@ -9,9 +9,9 @@ Gitslice is a Git-compatible source graph system built around native slices, cha
 | Path | Responsibility | Local Guide |
 | --- | --- | --- |
 | `cmd/gitslice-server`, `cmd/gs`, `cmd/gitslice-admin` | Thin root binary shims preserving `go install gitslice.io/gitslice/cmd/gs@latest` | — |
-| `proto/` (`gitslice.io/gitslice/proto`) | Canonical protobuf API (`proto/core/v1`) & `.gitslice/*.yaml` config schemas (`proto/config/v1`) | [proto/AGENTS.md](proto/AGENTS.md), `.agents/skills/proto-change/SKILL.md` |
-| `contracts/` (`gitslice.io/gitslice/contracts`) | Pure shared contracts, YAML config parsers (`configvalidate`, `checks`, `automationspec`, `workflowspec`, `cachecfg`, `owners`, `mergerules`, `hooks`, `agentconfig`, `fileschema`, `slicemanifest`), `clientversion`, `codesearch`, `edgeclient`, `gitslicecfg`, `grpccomp`, `intents`, `keylock`, `mcpserver`, `merge`, `mergehunks`, `model`, `qoswire`, `rpclimits`, `secretmask`, `servicetoken`, `usernames` | [contracts/AGENTS.md](contracts/AGENTS.md) |
-| `codeintel/` (`gitslice.io/gitslice/codeintel`) | Standalone pure-Go CodeIntel engine: streaming SCIP codec, content-addressed Zstd binary shards & O(changed) deltas, 7-language semantic early-cutoff public API fingerprinting, tree-scoped draft overlays, Patience diff-mapping, and Tier-1 heuristic fallback | — |
+| `proto/` (`gitslice.io/gitslice/proto`) | Canonical protobuf API (`proto/core/v1`) & `.gitslice/*.yaml` config schemas (`proto/config/v1`, `proto/config/v2`) | [proto/AGENTS.md](proto/AGENTS.md), `.agents/skills/proto-change/SKILL.md` |
+| `contracts/` (`gitslice.io/gitslice/contracts`) | Pure shared contracts, YAML config parsers (`configvalidate`, `workflowspec`, `cachecfg`, `owners`, `mergerules`, `hooks`, `agentconfig`, `fileschema`, `slicemanifest`), `clientversion`, `codesearch`, `edgeclient`, `gitslicecfg`, `grpccomp`, `intents`, `keylock`, `mcpserver`, `merge`, `mergehunks`, `model`, `qoswire`, `rpclimits`, `secretmask`, `servicetoken`, `usernames` | [contracts/AGENTS.md](contracts/AGENTS.md) |
+| `codeintel/` (`gitslice.io/gitslice/codeintel`) | Standalone pure-Go CodeIntel engine: streaming SCIP codec, content-addressed Zstd binary shards & O(changed) deltas, 11-language semantic impact/code-map & early-cutoff fingerprinting, tree-scoped draft overlays, Patience diff-mapping, and Tier-1 heuristic fallback | — |
 | `server/` (`gitslice.io/gitslice/server`) | Backend wiring (`server/`), RPC services (`server/service/`, `server/service/cache/`, `server/service/codeintel/`, `server/service/issue/`, `server/service/notification/`, `server/service/release/`, `server/service/secret/`, `server/service/internal/svckit/`), storage/Postgres (`server/postgres/`, `server/storage/`), and server-private packages under `server/internal/` (including `derived`, `logging`, `projector`, `searchshard`) | [server/AGENTS.md](server/AGENTS.md), [server/postgres/AGENTS.md](server/postgres/AGENTS.md) |
 | `cli/` (`gitslice.io/gitslice/cli`) | Cobra CLI (`cli/`), `cli/mountd/`, standalone `cli/cmd/gs`, and CLI-private daemon packages under `cli/internal/` | [cli/AGENTS.md](cli/AGENTS.md) |
 | `deploy/` | Self-hosted Docker Compose + Caddy (`h2c`) and Kubernetes Helm chart (`gitslice/deploy`) | [deploy/AGENTS.md](deploy/AGENTS.md) |
@@ -24,7 +24,8 @@ Sibling domains and independently released Go library slices live outside `//git
 - `//gitslice/vfs` (`gitslice/vfs`) — Independently released Go Versioned File System library (`gitslice.io/gitslice/vfs`).
 - `//gitslice/client` (`gitslice/client`) — Independently released Go client/workspace/lazyfs/FUSE/NFS libraries (`gitslice.io/gitslice/client`, `client/fusefs`, `client/nfsfs`).
 - `//gitslice/web` (`gitslice/web`) — TanStack Start / React web app, docs, and blog (**uses `pnpm`**).
-- `//gitslice/workers` (`gitslice/workers`) — Hosted Cloudflare Workers (`automation-dispatch` + standalone `gs-exec`, `doorbell`, `edge-cache`).
+- `//gitslice/workers` (`gitslice/workers`) — Hosted Cloudflare Workers (`workflow-dispatch` + standalone `gs-exec`, `doorbell`, `edge-cache`).
+- `//gitslice/templates` (`gitslice/templates`) — Official first-party reusable v2 workflow templates (`kind: template`).
 - `//gitslice/ops` (`gitslice/ops`) — Production VM runbooks, Cloud Build pipelines, release scripts, and `ops/mirror`.
 - `//gitslice/loops` (`gitslice/loops`) — Private slice housing prompts, state ledgers, and daily reports for autonomous self-improvement engineering loops (separate from production `//gitslice/ops`).
 - `//gitslice/plugins` (`gitslice/plugins`) — First-party Gitslice IDE/agent plugins.
@@ -85,7 +86,7 @@ The database (Neon) and server (Cloud Run) must be able to go idle and scale to 
 Update every affected surface in the same changeset (see `.agents/skills/doc-and-skill-sync/SKILL.md` for full checklists; `web/` lives in the sibling `gitslice/web` slice under `//gitslice/web` and `plugins/` under `//gitslice/plugins`):
 
 - **CLI command or flag (`cli/`, `cli/internal/cmd/`):** update `web/src/routes/doc/cliReferenceData.ts`, relevant `web/src/routes/doc/` + `docData.ts`, `docs/design/04_cli_design.md`, `web/public/SKILL.md` (and `plugins/gitslice/skills/gitslice/SKILL.md`), and `web/public/llms.txt`.
-- **`.gitslice/*.yaml` config:** update `proto/config/v1/`, `contracts/configvalidate/`, `web/src/routes/doc/`, `web/public/SKILL.md` (and `plugins/gitslice/skills/gitslice/SKILL.md`), `web/public/llms.txt`, and matching `docs/design/*.md`.
+- **`.gitslice/*.yaml` config:** update `proto/config/v2/` (or `proto/config/v1/`), `contracts/configvalidate/`, `web/src/routes/doc/`, `web/public/SKILL.md` (and `plugins/gitslice/skills/gitslice/SKILL.md`), `web/public/llms.txt`, and matching `docs/design/*.md`.
 - **Protobuf RPC or message (`proto/**/*.proto`):** follow `.agents/skills/proto-change/SKILL.md` (`make proto`, `go generate ./server`, `web/src/gen/**`, `workers/edge-cache/src/gen/**`, `web/src/api/types.ts`, `docs/design/*.md`).
 - **SQL schema migration:** follow `.agents/skills/sql-migration/SKILL.md` (matching `0080+` files in both `server/postgres/migrations/` and `server/postgres/migrations_mysql/`).
 - **Major workflow or feature launch:** update relevant `web/src/routes/blog/content/` posts (user-facing language; every `<slug>.md` must include a matching `1200x630` PNG OG card at `web/public/blog/og/<slug>.png`, enforced by `web/src/routes/blog/renderPost.test.ts`) and keep landing/trust pages (`web/src/routes/LandingPage.tsx`, `PricingPage.tsx`, `SecurityPage.tsx`, `ChangelogPage.tsx`) in sync.
@@ -96,18 +97,18 @@ Record the goal, key decisions/tradeoffs, verification findings, and exact verif
 
 ## Production Deployment & Rollback
 
-Coding agents with `writer` or `admin` role on `gitslice/gitslice` can inspect rollout status and trigger production deployments or rollbacks directly through `gs auto` (defined in `.gitslice/config.yaml` and `.gitslice/workflows/*.yaml` across sibling slices `//gitslice/ops`, `//gitslice/web`, and `//gitslice/workers`) without holding local GCP or Cloudflare credentials — deployment secrets stay inside the automation runner and platform tokens.
+Coding agents with `writer` or `admin` role on `gitslice/gitslice` can inspect rollout status and trigger production deployments or rollbacks directly through `gs workflow` (alias `gs wf`, defined in `.gitslice/config.yaml` and `.gitslice/workflows/*.yaml` across sibling slices `//gitslice/ops`, `//gitslice/web`, and `//gitslice/workers`) without holding local GCP or Cloudflare credentials — deployment secrets stay inside the runner and platform tokens.
 
-- **Inspect rollout status & logs:** `gs auto list`, `gs auto runs`, `gs auto logs <run-id>`
+- **Inspect rollout status & logs:** `gs wf ls`, `gs wf runs`, `gs wf logs <wrun_...>`
 - **Automatic on push to `main`:**
-  - `deploy-server-vm` (`gitslice/gitslice`, `runs_on: [prod-vm]`): builds a static Linux amd64 `gitslice-server` binary and runs `/opt/gitslice/bin/activate.sh` (migrations -> blue/green slot warmup -> nginx switch -> drain old slot).
-  - `auto-release-cli` / `release` (`gitslice/gitslice`, requires `GS_RELEASE_BOT_TOKEN`): `auto-release-cli` enforces a 6-hour cooldown after CLI-affecting landings and cuts the next `vX.Y.Z` tag on `gitslice/cli`, triggering `src/release` on `runs_on: [prod-vm]` to cross-compile `gs` and publish directly to `gitslice/cli` Releases (`ReleaseService`).
+  - `deploy-server-vm` (`gitslice/gitslice`, `runs_on: { self_hosted: [prod-vm], host_exec: true }`): builds a static Linux amd64 `gitslice-server` binary and runs `/opt/gitslice/bin/activate.sh` (migrations -> blue/green slot warmup -> nginx switch -> drain old slot).
+  - `auto-release-cli` / `release` (`gitslice/gitslice`, requires `GS_RELEASE_BOT_TOKEN`): `auto-release-cli` enforces a 6-hour cooldown after CLI-affecting landings and cuts the next `vX.Y.Z` tag on `gitslice/cli`, triggering `src/release` on `prod-vm` to cross-compile `gs` and publish directly to `gitslice/cli` Releases (`ReleaseService`).
   - `deploy-web` (`gitslice/web`): builds and deploys `gitslice.io` via Cloudflare Workers.
-  - `deploy-dispatcher` / `deploy-dispatcher-images` (`gitslice/workers`): deploys the automation dispatcher Worker or rebuilds its BashRunner container images.
-- **Manual deploy & rollback runbooks (`gs auto run <name> --follow`):**
+  - `deploy-dispatcher` / `deploy-dispatcher-images` (`gitslice/workers`): deploys `workflow-dispatch` Worker or rebuilds its BashRunner container images.
+- **Manual deploy & rollback runbooks (`gs wf run <name> --follow`):**
   - `deploy-server-vm` / `rollback-server-vm` (`gitslice/gitslice`) — single-VM production backend (`rollback-server-vm` accepts `release=previous|<sha>`).
-  - `release` (`gitslice/gitslice`, accepts `tag=vX.Y.Z` for manual rebuilds), plus sibling-slice runbooks `deploy-web` / `rollback-web` (`gitslice/web`), `deploy-doorbell` / `deploy-edge-cache` (`gitslice/workers`), and `deploy-server` / `rollback-server` / `sync-edge-cache-secret` / `ops-selftest` / `cloudflare-selftest` (`gitslice/ops`).
-- **Safety:** Always confirm user intent before running manual production deploys or rollbacks, and verify the live result with `gs auto runs` and `gs auto logs <run-id>`.
+  - `release` (`gitslice/gitslice`, accepts `tag=vX.Y.Z` for manual rebuilds), plus sibling-slice runbooks `deploy-web` / `rollback-web` (`gitslice/web`), `deploy-doorbell` / `deploy-edge-cache` (`gitslice/workers`), and `deploy-server` / `rollback-server` / `rollback-server-vm` / `sync-edge-cache-secret` / `ops-selftest` / `cloudflare-selftest` (`gitslice/ops`).
+- **Safety:** Always confirm user intent before running manual production deploys or rollbacks, and verify the live result with `gs wf runs` and `gs wf logs <wrun_...>`.
 
 ## Verification
 
