@@ -2,6 +2,8 @@
 
 Executable, user-POV verification journeys linked from `src/.agents/skills/verify-gitslice/SKILL.md` (and sibling runbook `src/.agents/skills/selfhost-e2e/SKILL.md`).
 
+For fast per-area local test commands and the standard `## Verification` changeset receipt format, see [verification-map.md](verification-map.md).
+
 ## Journeys
 
 | # | Journey | Surfaces Exercised | Primary Harnesses |

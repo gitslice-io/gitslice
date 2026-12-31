@@ -36,6 +36,9 @@ Keep packages split into one focused file per feature or responsibility (aim for
 ### On-Demand Procedural Skills
 
 Canonical skills live in `.agents/skills/` and are symlinked into `.claude/skills/`, `.codex/skills/`, `.agent/skills/`, `.gemini/skills/`, `.opencode/skills/`, and `.pi/skills/`. Load them only when your task matches:
+- `.agents/skills/bug-fix/SKILL.md` — repro-first root-cause bug fixes and regression tests.
+- `.agents/skills/investigation/SKILL.md` — evidence-first incident/root-cause analysis before editing code.
+- `.agents/skills/shipping/SKILL.md` — verification receipts, `gs land` babysit policy, and post-land deploy checks.
 - `.agents/skills/proto-change/SKILL.md` — editing `proto/**/*.proto`, regenerating Go + Connect + web TS stubs.
 - `.agents/skills/sql-migration/SKILL.md` — adding dual PostgreSQL + MySQL/TiDB migrations (`0080+`).
 - `.agents/skills/doc-and-skill-sync/SKILL.md` — updating CLI reference, web docs, TOC, `SKILL.md`, and blog posts.
@@ -93,7 +96,7 @@ Update every affected surface in the same changeset (see `.agents/skills/doc-and
 
 ## Changeset Descriptions
 
-Record the goal, key decisions/tradeoffs, verification findings, and exact verification commands in the **changeset description** (`gs create --description ...`) for changes affecting architecture, data model, validation, concurrency, API shape, or test coverage, and update the relevant `docs/design/*.md` when architecture or invariants change. Do not maintain a shared append-only execution log file, which serializes parallel changesets on base conflicts.
+Record the goal, key decisions/tradeoffs, and a compact `## Verification` receipt (template in [docs/verification/verification-map.md](docs/verification/verification-map.md)) in the **changeset description** (`gs push --description ...` / `gs create --description ...`) for changes affecting architecture, data model, validation, concurrency, API shape, bug fixes, or test coverage, and update the relevant `docs/design/*.md` when architecture or invariants change. Do not maintain a shared append-only execution log file, which serializes parallel changesets on base conflicts.
 
 ## Production Deployment & Rollback
 
@@ -112,7 +115,7 @@ Coding agents with `writer` or `admin` role on `gitslice/gitslice` can inspect r
 
 ## Verification
 
-Default local gate (root `go test ./...` silently skips all 5 sub-modules — always run `make test` or the multi-module loop):
+For per-area targeted commands and the `## Verification` receipt template, see [docs/verification/verification-map.md](docs/verification/verification-map.md). Default local gate (root `go test ./...` silently skips all 5 sub-modules — always run `make test` or the multi-module loop):
 
 ```bash
 gofmt -l .
