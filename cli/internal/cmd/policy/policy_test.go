@@ -68,6 +68,7 @@ func (a *stubApp) WriteJSONOutput(opts clibase.Options, v any) error {
 }
 
 func samplePolicyResponse() *corev1.FolderPolicyResponse {
+	mergeOnSubmit := true
 	return &corev1.FolderPolicyResponse{
 		Folder:            "/acme/web",
 		Account:           "acme",
@@ -82,8 +83,16 @@ func samplePolicyResponse() *corev1.FolderPolicyResponse {
 			{CheckKey: "lint", Name: "lint", Folder: "/acme", ConfigPath: "/acme/.gitslice/config.yaml", ProducerWorkflowId: "lint", ProducerMode: "workflow", Required: true, InheritedFrom: "/acme"},
 			{CheckKey: "web/build", Name: "build", Folder: "/acme/web", ConfigPath: "/acme/web/.gitslice/config.yaml", ProducerWorkflowId: "web/build", ProducerMode: "workflow", Required: false},
 		},
-		Workflows: []*corev1.WorkflowDefinition{
-			{Id: "web/deploy", Name: "deploy", Folder: "/acme/web", On: []string{"push", "manual"}, Action: "http", HttpUrl: "https://hooks.example.com/deploy", Enabled: true},
+		MergeConfigPath:   "/acme/.gitslice/config.yaml",
+		MergeSourceFolder: "/acme",
+		MergeOnSubmit:     &mergeOnSubmit,
+		MergeRules: []*corev1.FolderMergeRule{
+			{Paths: []string{"**/pnpm-lock.yaml"}, Strategy: "recheck", Recheck: []string{"web/build"}},
+		},
+		SchemaConfigPath:   "/acme/web/.gitslice/config.yaml",
+		SchemaSourceFolder: "/acme/web",
+		SchemaRules: []*corev1.FolderSchemaRule{
+			{Paths: []string{"config/*.json"}, Schema: "schemas/config.json"},
 		},
 		Secrets: []*corev1.FolderSecretEntry{
 			{Name: "SHARED_KEY", SecretId: "sec_1", SourceFolder: "/acme", Paths: []string{"/acme"}},
@@ -91,8 +100,6 @@ func samplePolicyResponse() *corev1.FolderPolicyResponse {
 		},
 		CanViewSecrets:   true,
 		CanManageSecrets: true,
-		RunnerIds:        []string{"daemon_1"},
-		RunnerNames:      []string{"org-ci"},
 		Problems: []*corev1.FolderPolicyProblem{
 			{Kind: "workflows", Folder: "/acme/web", File: "/acme/web/.gitslice/workflows/bad.yaml", Message: "bad syntax"},
 		},
@@ -113,14 +120,21 @@ func TestFromProtoAndPrint(t *testing.T) {
 		"require=1 require_human=1",
 		"lint [required, from //acme]",
 		"web/build\tworkflow=web/build",
-		"Workflows:",
-		"web/deploy\ton push,manual\thttp https://hooks.example.com/deploy",
+		"Merge:",
+		"merge_on_submit: true",
+		"**/pnpm-lock.yaml\trecheck\t(recheck=web/build)",
+		"Schemas:",
+		"config/*.json\tschemas/config.json",
 		"SHARED_KEY\t(inherited from //acme)",
 		"WEB_TOKEN\t(defined here)",
-		"1. org-ci (daemon_1)",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("Print output missing %q:\n%s", want, text)
+		}
+	}
+	for _, unwanted := range []string{"Workflows:", "Runners:"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("Print output should not include %q:\n%s", unwanted, text)
 		}
 	}
 	if !strings.Contains(stderr.String(), "problem (workflows) /acme/web/.gitslice/workflows/bad.yaml: bad syntax") {
@@ -148,7 +162,7 @@ func TestPolicyCommandJSONAndSchemaOutput(t *testing.T) {
 	if err := json.Unmarshal(app.stdout.Bytes(), &got); err != nil {
 		t.Fatalf("unmarshal JSON: %v\n%s", err, app.stdout.String())
 	}
-	if got.Folder != "/acme/web" || got.Ref != "refs/accounts/acme/main" || !got.CanViewSecrets || len(got.Workflows) != 1 || got.Workflows[0].URL != "https://hooks.example.com/deploy" {
+	if got.Folder != "/acme/web" || got.Ref != "refs/accounts/acme/main" || !got.CanViewSecrets || got.MergeOnSubmit == nil || !*got.MergeOnSubmit || len(got.MergeRules) != 1 || len(got.SchemaRules) != 1 {
 		t.Fatalf("unexpected output: %+v", got)
 	}
 }

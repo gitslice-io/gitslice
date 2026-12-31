@@ -40,8 +40,8 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type WorkflowServiceClient interface {
 	// GetFolderPolicy returns the effective folder policy at a canonical folder:
-	// path owners, check declarations, workflows, secrets (tiered authz), and
-	// account runner pools.
+	// path owners, governing check declarations, merge policy, file schema rules,
+	// and effective secrets (tiered authz).
 	GetFolderPolicy(ctx context.Context, in *GetFolderPolicyRequest, opts ...grpc.CallOption) (*FolderPolicyResponse, error)
 	// ListWorkflows lists projected workflow definitions filtered by scope,
 	// folder, slice, trigger, schedule, manual, or check-producer predicates.
@@ -226,8 +226,8 @@ func (c *workflowServiceClient) ListSliceBindings(ctx context.Context, in *ListS
 // for forward compatibility
 type WorkflowServiceServer interface {
 	// GetFolderPolicy returns the effective folder policy at a canonical folder:
-	// path owners, check declarations, workflows, secrets (tiered authz), and
-	// account runner pools.
+	// path owners, governing check declarations, merge policy, file schema rules,
+	// and effective secrets (tiered authz).
 	GetFolderPolicy(context.Context, *GetFolderPolicyRequest) (*FolderPolicyResponse, error)
 	// ListWorkflows lists projected workflow definitions filtered by scope,
 	// folder, slice, trigger, schedule, manual, or check-producer predicates.

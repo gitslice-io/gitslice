@@ -16,7 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/contracts/fileschema"
 	"gitslice.io/gitslice/contracts/gitslicecfg"
+	"gitslice.io/gitslice/contracts/mergerules"
 	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/contracts/owners"
 	"gitslice.io/gitslice/contracts/workflowspec"
@@ -128,7 +130,8 @@ func (s *WorkflowService) workflowAuthzTierAndActions(ctx context.Context, subje
 }
 
 // GetFolderPolicy returns the effective folder policy at a canonical folder:
-// nearest owners config, checks & workflows, secrets, and account runner pool.
+// nearest owners config, governing checks, merge policy, file schema rules,
+// and effective secrets (tiered authz).
 func (s *WorkflowService) GetFolderPolicy(ctx context.Context, req *corev1.GetFolderPolicyRequest) (*corev1.FolderPolicyResponse, error) {
 	if s == nil || s.Repository == nil || s.Tree.Objects == nil {
 		return nil, status.Error(codes.Unavailable, "folder policy inspection is not configured on this server")
@@ -162,30 +165,41 @@ func (s *WorkflowService) GetFolderPolicy(ctx context.Context, req *corev1.GetFo
 		Ref:      ref,
 	}
 
-	// 1. Nearest governing owners config (.gitslice/config.yaml).
-	ownerReader := newGitsliceTreeReader(s.Repository, s.Tree.Objects, maxWorkflowFileBytes, "", workflowspec.ErrNotFound)
-	for _, dir := range gitslicecfg.FolderSpine(account, folder+"/_") {
+	spine := gitslicecfg.FolderSpine(account, folder+"/_")
+	cfgReader := newGitsliceTreeReader(s.Repository, s.Tree.Objects, maxWorkflowFileBytes, "", workflowspec.ErrNotFound)
+
+	type spineConfig struct {
+		dir  string
+		path string
+		data []byte
+	}
+	var spineConfigs []spineConfig
+	for _, dir := range spine {
 		unifiedPath := gitslicecfg.ConfigPathForDir(dir, gitslicecfg.UnifiedConfigPath)
-		data, exists, readErr := ownerReader.ReadConfig(ctx, tree, unifiedPath)
+		data, exists, readErr := cfgReader.ReadConfig(ctx, tree, unifiedPath)
 		if readErr != nil {
 			return nil, grpcError(readErr)
 		}
-		if !exists {
-			continue
+		if exists {
+			spineConfigs = append(spineConfigs, spineConfig{dir: dir, path: unifiedPath, data: data})
 		}
-		parsed, present, parseErr := owners.ParseConfig(dir, data)
+	}
+
+	// 1. Nearest governing owners config (.gitslice/config.yaml).
+	for _, sc := range spineConfigs {
+		parsed, present, parseErr := owners.ParseConfig(sc.dir, sc.data)
 		if parseErr != nil {
 			out.Problems = append(out.Problems, &corev1.FolderPolicyProblem{
 				Kind:    "owners",
-				Folder:  dir,
-				File:    unifiedPath,
+				Folder:  sc.dir,
+				File:    sc.path,
 				Message: parseErr.Error(),
 			})
 			break
 		}
 		if present && parsed != nil {
-			out.OwnerConfigPath = unifiedPath
-			out.OwnerSourceFolder = dir
+			out.OwnerConfigPath = sc.path
+			out.OwnerSourceFolder = sc.dir
 			for _, rule := range parsed.Rules {
 				out.OwnerRules = append(out.OwnerRules, &corev1.FolderOwnerRule{
 					Paths:        append([]string(nil), rule.Paths...),
@@ -198,9 +212,78 @@ func (s *WorkflowService) GetFolderPolicy(ctx context.Context, req *corev1.GetFo
 		}
 	}
 
-	// 2. Governing checks along ancestor spine + workflows defined directly in folder.
+	// 2. Nearest governing merge policy (.gitslice/config.yaml).
+	mergeRulesFound := false
+	for _, sc := range spineConfigs {
+		parsed, present, parseErr := mergerules.ParseConfigForRead(sc.dir, sc.data)
+		if parseErr != nil {
+			out.Problems = append(out.Problems, &corev1.FolderPolicyProblem{
+				Kind:    "merge",
+				Folder:  sc.dir,
+				File:    sc.path,
+				Message: parseErr.Error(),
+			})
+			break
+		}
+		if !present || parsed == nil {
+			continue
+		}
+		if out.MergeOnSubmit == nil && parsed.MergeOnSubmit != nil {
+			v := *parsed.MergeOnSubmit
+			out.MergeOnSubmit = &v
+			if out.MergeConfigPath == "" {
+				out.MergeConfigPath = sc.path
+				out.MergeSourceFolder = sc.dir
+			}
+		}
+		if !mergeRulesFound && len(parsed.Rules) > 0 {
+			mergeRulesFound = true
+			out.MergeConfigPath = sc.path
+			out.MergeSourceFolder = sc.dir
+			for _, rule := range parsed.Rules {
+				out.MergeRules = append(out.MergeRules, &corev1.FolderMergeRule{
+					Paths:               append([]string(nil), rule.Paths...),
+					Strategy:            string(rule.Strategy),
+					Recheck:             append([]string(nil), rule.Recheck...),
+					Check:               rule.Check,
+					Command:             rule.Command,
+					RecheckOnBaseChange: rule.RecheckOnBaseChange,
+				})
+			}
+		}
+		if mergeRulesFound && out.MergeOnSubmit != nil {
+			break
+		}
+	}
+
+	// 3. Nearest governing file schema rules (.gitslice/config.yaml).
+	for _, sc := range spineConfigs {
+		parsed, present, parseErr := fileschema.ParseUnifiedConfigForRead(sc.data)
+		if parseErr != nil {
+			out.Problems = append(out.Problems, &corev1.FolderPolicyProblem{
+				Kind:    "schemas",
+				Folder:  sc.dir,
+				File:    sc.path,
+				Message: parseErr.Error(),
+			})
+			break
+		}
+		if present && parsed != nil && len(parsed.Rules) > 0 {
+			out.SchemaConfigPath = sc.path
+			out.SchemaSourceFolder = sc.dir
+			for _, rule := range parsed.Rules {
+				out.SchemaRules = append(out.SchemaRules, &corev1.FolderSchemaRule{
+					Paths:             append([]string(nil), rule.Paths...),
+					Schema:            rule.Schema,
+					FrontmatterSchema: rule.FrontmatterSchema,
+				})
+			}
+			break
+		}
+	}
+
+	// 4. Governing checks along ancestor spine (.gitslice/config.yaml & .gitslice/workflows/*.yaml).
 	cleanFolder := strings.TrimRight(folder, "/")
-	spine := gitslicecfg.FolderSpine(account, folder+"/_")
 	for _, dir := range spine {
 		cf, loadErr := workflowspec.LoadFolder(ctx, s.Tree, tree, account, dir, workflowspec.ErrNotFound)
 		if loadErr != nil {
@@ -231,59 +314,45 @@ func (s *WorkflowService) GetFolderPolicy(ctx context.Context, req *corev1.GetFo
 		sort.Strings(names)
 		for _, name := range names {
 			wf := cf.Workflows[name]
-			isCheck := len(wf.Checks) > 0
-			if isInherited && !isCheck {
+			if len(wf.Checks) == 0 {
 				continue
 			}
-			tier, actions := s.workflowAuthzTierAndActions(ctx, subjectID, account, wf.Folder)
-			pb := compiledWorkflowToProto(wf, storage.WorkflowDefinitionRecord{
-				AccountID:        account,
-				WorkflowID:       wf.ID,
-				Name:             wf.LocalName,
-				Folder:           wf.Folder,
-				ConfigFile:       wf.ConfigFile,
-				DefinitionCommit: head.GetCommitId(),
-				Enabled:          wf.Enabled,
-			}, tier, actions)
-			if isInherited {
-				pb.InheritedFrom = dir
+			cKeys := make([]string, 0, len(wf.Checks))
+			for ck := range wf.Checks {
+				cKeys = append(cKeys, ck)
 			}
-			out.Workflows = append(out.Workflows, pb)
-
-			if isCheck {
-				cKeys := make([]string, 0, len(wf.Checks))
-				for ck := range wf.Checks {
-					cKeys = append(cKeys, ck)
+			sort.Strings(cKeys)
+			inheritedFrom := ""
+			if isInherited {
+				inheritedFrom = dir
+			}
+			var wfPaths []string
+			for _, tr := range wf.Triggers {
+				wfPaths = append(wfPaths, tr.Paths...)
+			}
+			for _, ck := range cKeys {
+				chk := wf.Checks[ck]
+				mode := string(chk.ProducerMode)
+				if chk.ProducerMode == workflowspec.ProducerStep && chk.ProducerStepID != "" {
+					mode = "steps." + chk.ProducerStepID
 				}
-				sort.Strings(cKeys)
-				inheritedFrom := ""
-				if isInherited {
-					inheritedFrom = dir
-				}
-				for _, ck := range cKeys {
-					chk := wf.Checks[ck]
-					mode := string(chk.ProducerMode)
-					if chk.ProducerMode == workflowspec.ProducerStep && chk.ProducerStepID != "" {
-						mode = "steps." + chk.ProducerStepID
-					}
-					out.Checks = append(out.Checks, &corev1.FolderCheckDefinition{
-						CheckKey:           chk.Key,
-						Name:               chk.LocalName,
-						Folder:             wf.Folder,
-						ConfigPath:         wf.ConfigFile,
-						ProducerWorkflowId: wf.ID,
-						ProducerMode:       mode,
-						Paths:              pb.Paths,
-						Required:           chk.Required,
-						LocalCi:            string(chk.LocalCI),
-						InheritedFrom:      inheritedFrom,
-					})
-				}
+				out.Checks = append(out.Checks, &corev1.FolderCheckDefinition{
+					CheckKey:           chk.Key,
+					Name:               chk.LocalName,
+					Folder:             wf.Folder,
+					ConfigPath:         wf.ConfigFile,
+					ProducerWorkflowId: wf.ID,
+					ProducerMode:       mode,
+					Paths:              append([]string(nil), wfPaths...),
+					Required:           chk.Required,
+					LocalCi:            string(chk.LocalCI),
+					InheritedFrom:      inheritedFrom,
+				})
 			}
 		}
 	}
 
-	// 3. Effective folder secrets (authorized by role).
+	// 5. Effective folder secrets (authorized by role).
 	if s.Slices != nil && subjectID != "" {
 		isAdmin, adminErr := canAuthorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionAdmin)
 		if adminErr != nil {
@@ -325,14 +394,6 @@ func (s *WorkflowService) GetFolderPolicy(ctx context.Context, req *corev1.GetFo
 					entry.Paths = append([]string(nil), eff.sec.Paths...)
 				}
 				out.Secrets = append(out.Secrets, entry)
-			}
-		}
-
-		// 4. Account runner pool for account members.
-		if s.Runners != nil && authorizeAccount(ctx, s.Auth, subjectID, account, authz.ActionRead) == nil {
-			if ids, names, poolErr := s.Runners.GetAccountRunnerPool(ctx, account); poolErr == nil {
-				out.RunnerIds = ids
-				out.RunnerNames = names
 			}
 		}
 	}

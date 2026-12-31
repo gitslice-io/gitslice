@@ -387,7 +387,7 @@ func TestUnifiedConfigFolderPolicySchemasAndResolveSliceSize(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Commit a JSON schema and unified v2 .gitslice/config.yaml containing owners, schemas, and checks!
+	// Commit a JSON schema and unified v2 .gitslice/config.yaml containing owners, merge, schemas, and checks!
 	_ = commitSliceFile(t, alice, h, mem, sliceRef, "/cfgorg/svc/item.schema.json", `{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}`)
 	baseCommit := commitSliceFile(t, alice, h, mem, sliceRef, "/cfgorg/svc/.gitslice/config.yaml", `version: 2
 owners:
@@ -395,6 +395,11 @@ owners:
     - paths: ["**"]
       owners: [alice]
       require: 1
+merge:
+  merge_on_submit: true
+  rules:
+    - paths: ["go.sum"]
+      merge: union
 schemas:
   rules:
     - paths: ["data/*.json"]
@@ -408,7 +413,8 @@ checks:
     run: echo ok
 `)
 
-	// 1. GetFolderPolicy reads owners and checks directly from .gitslice/config.yaml!
+	// 1. GetFolderPolicy reads owners, merge, schemas, and checks directly from .gitslice/config.yaml
+	// and omits deprecated workflows/runner lists.
 	pol, err := h.Workflow.GetFolderPolicy(alice, &corev1.GetFolderPolicyRequest{Path: "/cfgorg/svc"})
 	if err != nil {
 		t.Fatalf("GetFolderPolicy: %v", err)
@@ -416,8 +422,17 @@ checks:
 	if pol.GetOwnerConfigPath() != "/cfgorg/svc/.gitslice/config.yaml" || len(pol.GetOwnerRules()) != 1 {
 		t.Fatalf("unexpected owners policy: path=%q rules=%+v", pol.GetOwnerConfigPath(), pol.GetOwnerRules())
 	}
+	if pol.GetMergeConfigPath() != "/cfgorg/svc/.gitslice/config.yaml" || pol.MergeOnSubmit == nil || !pol.GetMergeOnSubmit() || len(pol.GetMergeRules()) != 1 || pol.GetMergeRules()[0].GetStrategy() != "union" {
+		t.Fatalf("unexpected merge policy: path=%q on_submit=%v rules=%+v", pol.GetMergeConfigPath(), pol.MergeOnSubmit, pol.GetMergeRules())
+	}
+	if pol.GetSchemaConfigPath() != "/cfgorg/svc/.gitslice/config.yaml" || len(pol.GetSchemaRules()) != 1 || pol.GetSchemaRules()[0].GetSchema() != "item.schema.json" {
+		t.Fatalf("unexpected schemas policy: path=%q rules=%+v", pol.GetSchemaConfigPath(), pol.GetSchemaRules())
+	}
 	if len(pol.GetChecks()) != 1 || pol.GetChecks()[0].GetConfigPath() != "/cfgorg/svc/.gitslice/config.yaml" {
 		t.Fatalf("unexpected checks policy: %+v", pol.GetChecks())
+	}
+	if len(pol.GetWorkflows()) != 0 || len(pol.GetRunnerIds()) != 0 || len(pol.GetRunnerNames()) != 0 {
+		t.Fatalf("expected GetFolderPolicy to omit deprecated workflows/runners, got workflows=%d runners=%v", len(pol.GetWorkflows()), pol.GetRunnerIds())
 	}
 
 	// 2. validateChangesetFileSchemas enforces schemas defined in .gitslice/config.yaml on submit!

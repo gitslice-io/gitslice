@@ -13,8 +13,8 @@ option go_package = "gitslice.io/gitslice/proto/core/v1;corev1";
 // (docs/design/34_workflows_and_checks.md).
 service WorkflowService {
   // GetFolderPolicy returns the effective folder policy at a canonical folder:
-  // path owners, check declarations, workflows, secrets (tiered authz), and
-  // account runner pools.
+  // path owners, governing check declarations, merge policy, file schema rules,
+  // and effective secrets (tiered authz).
   rpc GetFolderPolicy(GetFolderPolicyRequest) returns (FolderPolicyResponse);
   // ListWorkflows lists projected workflow definitions filtered by scope,
   // folder, slice, trigger, schedule, manual, or check-producer predicates.
@@ -388,8 +388,23 @@ message FolderSecretEntry {
   repeated string paths = 4;
 }
 
+message FolderMergeRule {
+  repeated string paths = 1;
+  string strategy = 2;
+  repeated string recheck = 3;
+  string check = 4;
+  string command = 5;
+  bool recheck_on_base_change = 6;
+}
+
+message FolderSchemaRule {
+  repeated string paths = 1;
+  string schema = 2;
+  string frontmatter_schema = 3;
+}
+
 message FolderPolicyProblem {
-  // "owners", "checks", or "workflows".
+  // "owners", "checks", "merge", "schemas", or "workflows".
   string kind = 1;
   string folder = 2;
   string file = 3;
@@ -405,13 +420,23 @@ message FolderPolicyResponse {
   string owner_source_folder = 6;
   repeated FolderOwnerRule owner_rules = 7;
   repeated FolderCheckDefinition checks = 8;
-  repeated WorkflowDefinition workflows = 9;
+  // Deprecated: use WorkflowService.ListWorkflows to browse workflows.
+  repeated WorkflowDefinition workflows = 9 [deprecated = true];
   repeated FolderSecretEntry secrets = 10;
   bool can_view_secrets = 11;
   bool can_manage_secrets = 12;
-  repeated string runner_ids = 13;
-  repeated string runner_names = 14;
+  // Deprecated: runners are account/workflow-scoped (runs_on), not folder policy.
+  repeated string runner_ids = 13 [deprecated = true];
+  // Deprecated: runners are account/workflow-scoped (runs_on), not folder policy.
+  repeated string runner_names = 14 [deprecated = true];
   repeated FolderPolicyProblem problems = 15;
+  string merge_config_path = 16;
+  string merge_source_folder = 17;
+  optional bool merge_on_submit = 18;
+  repeated FolderMergeRule merge_rules = 19;
+  string schema_config_path = 20;
+  string schema_source_folder = 21;
+  repeated FolderSchemaRule schema_rules = 22;
 }
 
 message ListWorkflowsRequest {

@@ -13,7 +13,8 @@ import (
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
 
-func TestPrintFolderPolicyAndAccountCIRunners(t *testing.T) {
+func TestPrintFolderPolicy(t *testing.T) {
+	mergeOnSubmit := true
 	resp := &corev1.FolderPolicyResponse{
 		Folder:            "/acme/web",
 		Account:           "acme",
@@ -27,8 +28,11 @@ func TestPrintFolderPolicyAndAccountCIRunners(t *testing.T) {
 			{CheckKey: "lint", Name: "lint", Folder: "/acme", ConfigPath: "/acme/.gitslice/config.yaml", ProducerWorkflowId: "lint", ProducerMode: "workflow", Required: true, InheritedFrom: "/acme"},
 			{CheckKey: "web/build", Name: "build", Folder: "/acme/web", ConfigPath: "/acme/web/.gitslice/config.yaml", ProducerWorkflowId: "web/build", ProducerMode: "workflow", Required: false},
 		},
-		Workflows: []*corev1.WorkflowDefinition{
-			{Id: "web/deploy", Name: "deploy", Folder: "/acme/web", On: []string{"push", "manual"}, Action: "http", HttpUrl: "https://hooks.example.com/deploy", Enabled: true},
+		MergeConfigPath:   "/acme/.gitslice/config.yaml",
+		MergeSourceFolder: "/acme",
+		MergeOnSubmit:     &mergeOnSubmit,
+		MergeRules: []*corev1.FolderMergeRule{
+			{Paths: []string{"go.sum"}, Strategy: "union"},
 		},
 		Secrets: []*corev1.FolderSecretEntry{
 			{Name: "SHARED_KEY", SecretId: "sec_1", SourceFolder: "/acme", Paths: []string{"/acme"}},
@@ -36,8 +40,6 @@ func TestPrintFolderPolicyAndAccountCIRunners(t *testing.T) {
 		},
 		CanViewSecrets:   true,
 		CanManageSecrets: true,
-		RunnerIds:        []string{"daemon_1"},
-		RunnerNames:      []string{"org-ci"},
 		Problems: []*corev1.FolderPolicyProblem{
 			{Kind: "workflows", Folder: "/acme/web", File: "/acme/web/.gitslice/workflows/bad.yaml", Message: "bad syntax"},
 		},
@@ -55,10 +57,10 @@ func TestPrintFolderPolicyAndAccountCIRunners(t *testing.T) {
 		"require=1 require_human=1",
 		"lint [required, from //acme]",
 		"web/build",
-		"web/deploy\ton push,manual\thttp https://hooks.example.com/deploy",
+		"merge_on_submit: true",
+		"go.sum\tunion",
 		"SHARED_KEY\t(inherited from //acme)",
 		"WEB_TOKEN\t(defined here)",
-		"1. org-ci (daemon_1)",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("printFolderPolicy output missing %q:\n%s", want, text)

@@ -120,8 +120,8 @@ const (
 // WorkflowServiceClient is a client for the gitslice.core.v1.WorkflowService service.
 type WorkflowServiceClient interface {
 	// GetFolderPolicy returns the effective folder policy at a canonical folder:
-	// path owners, check declarations, workflows, secrets (tiered authz), and
-	// account runner pools.
+	// path owners, governing check declarations, merge policy, file schema rules,
+	// and effective secrets (tiered authz).
 	GetFolderPolicy(context.Context, *connect.Request[v1.GetFolderPolicyRequest]) (*connect.Response[v1.FolderPolicyResponse], error)
 	// ListWorkflows lists projected workflow definitions filtered by scope,
 	// folder, slice, trigger, schedule, manual, or check-producer predicates.
@@ -356,8 +356,8 @@ func (c *workflowServiceClient) ListSliceBindings(ctx context.Context, req *conn
 // WorkflowServiceHandler is an implementation of the gitslice.core.v1.WorkflowService service.
 type WorkflowServiceHandler interface {
 	// GetFolderPolicy returns the effective folder policy at a canonical folder:
-	// path owners, check declarations, workflows, secrets (tiered authz), and
-	// account runner pools.
+	// path owners, governing check declarations, merge policy, file schema rules,
+	// and effective secrets (tiered authz).
 	GetFolderPolicy(context.Context, *connect.Request[v1.GetFolderPolicyRequest]) (*connect.Response[v1.FolderPolicyResponse], error)
 	// ListWorkflows lists projected workflow definitions filtered by scope,
 	// folder, slice, trigger, schedule, manual, or check-producer predicates.

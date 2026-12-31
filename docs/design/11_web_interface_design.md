@@ -194,14 +194,16 @@ commit inside the slice.
 | **Logs, Media & Binary** | `LogViewer.tsx`, `ImageViewer.tsx`, `MediaViewer.tsx`, `BinaryViewer.tsx` | Log formatting, images, audio/video media, and binary metadata fallback |
 | **Blame** | `BlameView.tsx`, `BlameGutter.tsx` | Line-level commit and changeset attribution backed by `RepositoryService.BlameFile` |
 
-#### Folder Policy & Automations Modal (`web/src/routes/slice-detail/`)
+#### Folder Policy Drawer & Manual Workflow Modal (`web/src/routes/slice-detail/` & `web/src/components/workflows/`)
 
-- **`FolderPolicyDrawer.tsx`** displays effective folder policies (required
-  checks, secrets visibility, automations) for the currently viewed folder.
-- **`RunAutomationModal.tsx`** opens when triggering manual automations (such
-  as bash automations requiring typed `AutomationInputSpec` inputs, secret
-  visibility disclosure, and explicit confirmation) before dispatching the
-  automation run.
+- **`FolderPolicyDrawer.tsx`** displays a read-only summary of effective
+  ancestor-inherited folder policies at the head of main: path owners,
+  governing checks (linking to producer workflows), merge policy
+  (`merge_on_submit` and path rules), file schemas, and effective secrets
+  (with a link to the slice Workflows tab).
+- **`RunWorkflowModal.tsx`** (used by **`WorkflowCard.tsx`**) opens when
+  triggering manual workflows requiring typed `WorkflowInputSpec` inputs,
+  secret visibility disclosure, and explicit confirmation.
 
 #### History Drawer
 
