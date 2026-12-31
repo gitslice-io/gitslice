@@ -785,6 +785,49 @@ func (s *WorkflowRunService) resolveScopedRunPath(call *verifiedRunCall, rawPath
 	if !gspaths.Contains(acctRoot, canon) {
 		return "", status.Errorf(codes.PermissionDenied, "path %q escapes account %s", rawPath, call.run.AccountID)
 	}
+
+	var boundPrefixes []string
+	if strings.TrimSpace(call.run.CheckoutPrefixesJSON) != "" {
+		_ = json.Unmarshal([]byte(call.run.CheckoutPrefixesJSON), &boundPrefixes)
+	}
+	if len(boundPrefixes) > 0 {
+		if !pathWithinPrefixes(canon, boundPrefixes) {
+			return "", status.Errorf(codes.PermissionDenied, "path %q is outside run slice checkout scope", rawPath)
+		}
+		return canon, nil
+	}
+
+	bash := call.wf.Bash
+	if bash == nil && !call.run.IsRoot {
+		for _, st := range call.wf.Steps {
+			if st.ID == call.run.StepKey && st.Bash != nil {
+				bash = st.Bash
+				break
+			}
+		}
+	}
+	if bash != nil && strings.EqualFold(strings.TrimSpace(bash.Checkout), "account") {
+		return canon, nil
+	}
+
+	allowed := []string{call.run.Folder}
+	if bash != nil {
+		for _, rawInc := range bash.Include {
+			inc := strings.TrimSpace(rawInc)
+			if inc == "" {
+				continue
+			}
+			if !strings.HasPrefix(inc, "/") {
+				inc = path.Join(call.run.Folder, inc)
+			}
+			if incCanon, cerr := gspaths.CanonicalPrefix(inc); cerr == nil && gspaths.Contains(acctRoot, incCanon) {
+				allowed = append(allowed, incCanon)
+			}
+		}
+	}
+	if !pathWithinPrefixes(canon, allowed) {
+		return "", status.Errorf(codes.PermissionDenied, "path %q is outside run folder scope %s", rawPath, call.run.Folder)
+	}
 	return canon, nil
 }
 

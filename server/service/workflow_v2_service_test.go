@@ -19,6 +19,7 @@ import (
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/internal/doorbell"
 	"gitslice.io/gitslice/server/internal/projector"
+	"gitslice.io/gitslice/server/internal/runnerhub"
 	"gitslice.io/gitslice/server/internal/workflows"
 	"gitslice.io/gitslice/server/storage"
 	"gitslice.io/gitslice/server/storage/memory"
@@ -932,5 +933,291 @@ with:
 	}
 	if agentAssign.GetEnv()["GITSLICE_LOCAL_CI"] != "0" {
 		t.Fatalf("expected agent.env GITSLICE_LOCAL_CI=0 propagated, got env=%+v", agentAssign.GetEnv())
+	}
+}
+
+func TestRunnerHandleWorkflowRunUpdateRejectsForeignRunnerSpoofing(t *testing.T) {
+	const dispatchSecret = "wf-v2-spoof-secret"
+	mem, handlers, engine, alice := setupWorkflowV2TestEnv(t, "http://127.0.0.1:9999", dispatchSecret)
+	ctx := context.Background()
+
+	// Seed a victim account workflow (runner-targeted) and a hosted workflow.
+	wfRunnerYAML := `version: 2
+on:
+  manual: {}
+runs_on:
+  pool: default
+bash:
+  container:
+    image: golang:1.24
+  run: echo ok
+`
+	wfHostedYAML := `version: 2
+on:
+  manual: {}
+runs_on: hosted
+bash:
+  runtime: go
+  run: echo hosted
+`
+	headCommit := commitFilesToMain(t, alice, handlers, map[string]string{
+		"/acme/payment/.gitslice/workflows/pool-job.yaml":   wfRunnerYAML,
+		"/acme/payment/.gitslice/workflows/hosted-job.yaml": wfHostedYAML,
+	})
+	projectWorkflowsAtHead(t, alice, mem, engine, headCommit)
+
+	victimRunner, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{
+		SubjectID: "user_alice",
+		Account:   "acme",
+		Name:      "victim-runner",
+		Runtime:   "workflow",
+		Version:   "v0.5.0",
+	})
+	if err != nil {
+		t.Fatalf("RegisterRunner(victim): %v", err)
+	}
+	mem.AddAccount("user_mallory", "mallory")
+	attackerCtx := authctx.WithSubjectID(ctx, "user_mallory")
+	attackerRunner, err := mem.Runners.RegisterRunner(attackerCtx, storage.RunnerInput{
+		SubjectID: "user_mallory",
+		Account:   "mallory",
+		Name:      "attacker-runner",
+		Runtime:   "workflow",
+		Version:   "v0.5.0",
+	})
+	if err != nil {
+		t.Fatalf("RegisterRunner(attacker): %v", err)
+	}
+
+	// Trigger and claim the runner-targeted run on victimRunner.
+	trigRunner, err := handlers.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account:    "acme",
+		WorkflowId: "payment/pool-job",
+	})
+	if err != nil || trigRunner.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow(pool-job) = (%+v, %v)", trigRunner, err)
+	}
+	victimRunID := trigRunner.GetRun().GetId()
+	claimed, _, err := mem.Workflows.ClaimRunnerRun(ctx, victimRunID, victimRunner.GetId(), victimRunner.GetId()+"/inst", "wls_victim", 0, time.Minute, time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimRunnerRun: %v", err)
+	}
+
+	// Trigger and start a hosted run as well.
+	trigHosted, err := handlers.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account:    "acme",
+		WorkflowId: "payment/hosted-job",
+	})
+	if err != nil || trigHosted.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow(hosted-job) = (%+v, %v)", trigHosted, err)
+	}
+	hostedRunID := trigHosted.GetRun().GetId()
+	hostedStart, err := handlers.WorkflowRun.StartRun(ctx, &corev1.StartWorkflowRunRequest{
+		RunId:         hostedRunID,
+		DispatcherKey: dispatchSecret,
+	})
+	if err != nil {
+		t.Fatalf("StartRun(hosted): %v", err)
+	}
+
+	attackerConn := &runnerhub.DaemonConn{
+		DaemonID: attackerRunner.GetId(),
+		Instance: attackerRunner.GetId() + "/inst",
+		Send:     make(chan *corev1.ServerMessage, 8),
+		Done:     make(chan struct{}),
+	}
+
+	// Attacker tries to forge logs, outputs, and FinishRun(success) on victimRunner's run.
+	if finished := handlers.Runner.handleWorkflowRunUpdate(ctx, attackerRunner.GetId(), attackerConn, &corev1.WorkflowRunUpdate{
+		RunId:          victimRunID,
+		ExecutionEpoch: int32(claimed.ExecutionEpoch),
+		ClientSeq:      1,
+		LogChunk:       "spoofed log\n",
+		Outputs:        map[string]string{"spoof": "yes"},
+		Final:          true,
+		Conclusion:     "success",
+		ExitCode:       0,
+	}); finished {
+		t.Fatalf("expected foreign runner update on victim runner run to be rejected")
+	}
+	gotVictim, err := mem.Workflows.GetRun(ctx, victimRunID)
+	if err != nil {
+		t.Fatalf("GetRun(victim): %v", err)
+	}
+	if gotVictim.Phase == "completed" || gotVictim.Conclusion == "success" {
+		t.Fatalf("foreign runner finalized victim run: phase=%q conclusion=%q", gotVictim.Phase, gotVictim.Conclusion)
+	}
+	if logs, _, _, _, err := mem.Workflows.ListRunLogs(ctx, victimRunID, 0, 10); err != nil || len(logs) != 0 {
+		t.Fatalf("foreign runner injected logs: %+v (err=%v)", logs, err)
+	}
+	if outputs, err := mem.Workflows.ListRunOutputs(ctx, victimRunID); err != nil || len(outputs) != 0 {
+		t.Fatalf("foreign runner injected outputs: %+v (err=%v)", outputs, err)
+	}
+
+	// Attacker also tries to forge FinishRun(success) on the hosted run.
+	if finished := handlers.Runner.handleWorkflowRunUpdate(ctx, attackerRunner.GetId(), attackerConn, &corev1.WorkflowRunUpdate{
+		RunId:          hostedRunID,
+		ExecutionEpoch: hostedStart.GetExecutionEpoch(),
+		ClientSeq:      1,
+		Final:          true,
+		Conclusion:     "success",
+		ExitCode:       0,
+	}); finished {
+		t.Fatalf("expected foreign runner update on hosted run to be rejected")
+	}
+	gotHosted, err := mem.Workflows.GetRun(ctx, hostedRunID)
+	if err != nil {
+		t.Fatalf("GetRun(hosted): %v", err)
+	}
+	if gotHosted.Phase == "completed" || gotHosted.Conclusion == "success" {
+		t.Fatalf("foreign runner finalized hosted run: phase=%q conclusion=%q", gotHosted.Phase, gotHosted.Conclusion)
+	}
+
+	// Legitimate owning runner can still stream logs and complete its assigned run.
+	victimConn := &runnerhub.DaemonConn{
+		DaemonID: victimRunner.GetId(),
+		Instance: victimRunner.GetId() + "/inst",
+		Send:     make(chan *corev1.ServerMessage, 8),
+		Done:     make(chan struct{}),
+	}
+	if finished := handlers.Runner.handleWorkflowRunUpdate(ctx, victimRunner.GetId(), victimConn, &corev1.WorkflowRunUpdate{
+		RunId:          victimRunID,
+		ExecutionEpoch: int32(claimed.ExecutionEpoch),
+		ClientSeq:      1,
+		LogChunk:       "real log\n",
+		Final:          true,
+		Conclusion:     "success",
+		ExitCode:       0,
+	}); !finished {
+		t.Fatalf("expected owning runner update to finish assigned run")
+	}
+	gotVictim, err = mem.Workflows.GetRun(ctx, victimRunID)
+	if err != nil || gotVictim.Phase != "completed" || gotVictim.Conclusion != "success" {
+		t.Fatalf("owning runner final state = (%+v, %v), want completed/success", gotVictim, err)
+	}
+}
+
+func TestWorkflowRunReadFileAndListDirectoryEnforceFolderAndSliceCheckoutScope(t *testing.T) {
+	const dispatchSecret = "wf-v2-scope-secret"
+	mem, handlers, engine, alice := setupWorkflowV2TestEnv(t, "http://127.0.0.1:9999", dispatchSecret)
+	ctx := context.Background()
+
+	// Seed a folder-scoped workflow in /acme/payment/public-lib and a private sibling folder /acme/payment/private-ops.
+	wfYAML := `version: 2
+on:
+  manual: {}
+runs_on: hosted
+bash:
+  runtime: go
+  checkout: folder
+  run: echo ok
+`
+	headCommit := commitFilesToMain(t, alice, handlers, map[string]string{
+		"/acme/payment/public-lib/.gitslice/workflows/check.yaml": wfYAML,
+		"/acme/payment/public-lib/pub.txt":                        "public data\n",
+		"/acme/payment/private-ops/secret.txt":                    "top secret\n",
+	})
+	projectWorkflowsAtHead(t, alice, mem, engine, headCommit)
+
+	trig, err := handlers.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account:    "acme",
+		WorkflowId: "payment/public-lib/check",
+	})
+	if err != nil || trig.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow = (%+v, %v)", trig, err)
+	}
+	started, err := handlers.WorkflowRun.StartRun(ctx, &corev1.StartWorkflowRunRequest{
+		RunId:         trig.GetRun().GetId(),
+		DispatcherKey: dispatchSecret,
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	tok := started.GetRunToken()
+
+	// Reading within /acme/payment/public-lib succeeds.
+	okRead, err := handlers.WorkflowRun.ReadFile(ctx, &corev1.WorkflowReadFileRequest{
+		RunToken: tok,
+		Path:     "pub.txt",
+	})
+	if err != nil || !okRead.GetFound() || string(okRead.GetContent()) != "public data\n" {
+		t.Fatalf("ReadFile(in-folder) = (%+v, %v)", okRead, err)
+	}
+	okList, err := handlers.WorkflowRun.ListDirectory(ctx, &corev1.WorkflowListDirectoryRequest{
+		RunToken: tok,
+		Path:     "/acme/payment/public-lib",
+	})
+	if err != nil || !okList.GetFound() {
+		t.Fatalf("ListDirectory(in-folder) = (%+v, %v)", okList, err)
+	}
+
+	// Reading or listing sibling /acme/payment/private-ops (absolute or via ..) or ancestor is denied.
+	for _, badPath := range []string{"/acme/payment/private-ops/secret.txt", "../private-ops/secret.txt", "/acme/payment", "/acme"} {
+		if _, err := handlers.WorkflowRun.ReadFile(ctx, &corev1.WorkflowReadFileRequest{
+			RunToken: tok,
+			Path:     badPath,
+		}); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("ReadFile(%q) code = %v, want PermissionDenied", badPath, status.Code(err))
+		}
+		if _, err := handlers.WorkflowRun.ListDirectory(ctx, &corev1.WorkflowListDirectoryRequest{
+			RunToken: tok,
+			Path:     badPath,
+		}); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("ListDirectory(%q) code = %v, want PermissionDenied", badPath, status.Code(err))
+		}
+	}
+
+	// Slice-bound run restricts ReadFile/ListDirectory strictly to CheckoutPrefixesJSON
+	// even when run.Folder is an ancestor (/acme) and wf.Bash.Checkout == "account".
+	boundRun, err := mem.Workflows.GetRun(ctx, trig.GetRun().GetId())
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	baseInv, err := mem.Workflows.GetInvocation(ctx, boundRun.InvocationID)
+	if err != nil {
+		t.Fatalf("GetInvocation: %v", err)
+	}
+	boundInv := baseInv
+	boundInv.ID = "winv_slice_bound_scope_1"
+	boundInv.InvocationKey = "slice-bound-scope-1"
+	boundInv, _, err = mem.Workflows.CreateOrGetInvocation(ctx, boundInv)
+	if err != nil {
+		t.Fatalf("CreateOrGetInvocation(slice-bound): %v", err)
+	}
+	boundRun.ID = "wrun_slice_bound_scope_1"
+	boundRun.RootRunID = boundRun.ID
+	boundRun.InvocationID = boundInv.ID
+	boundRun.Folder = "/acme"
+	boundRun.CheckoutPrefixesJSON = `["/acme/payment/public-lib"]`
+	boundRun.ExecutionTarget = "hosted"
+	boundRun.Phase = "queued"
+	boundRun.Conclusion = "none"
+	boundRun.ExecutionEpoch = 0
+	if err := mem.Workflows.CreateRootRun(ctx, boundRun); err != nil {
+		t.Fatalf("CreateRootRun(slice-bound): %v", err)
+	}
+	startedBound, _, err := mem.Workflows.StartHostedRun(ctx, boundRun.ID, "wls_slice_bound_scope_1", 0, time.Hour)
+	if err != nil {
+		t.Fatalf("StartHostedRun(slice-bound): %v", err)
+	}
+	boundTok, _, err := handlers.WorkflowRun.mintRunTokenFor(startedBound, boundInv, workflowspec.CompiledWorkflow{
+		Account: "acme",
+		Folder:  "/acme",
+		Bash:    &workflowspec.BashSpec{Checkout: "account"},
+	})
+	if err != nil {
+		t.Fatalf("mintRunTokenFor: %v", err)
+	}
+	if res, err := handlers.WorkflowRun.ReadFile(ctx, &corev1.WorkflowReadFileRequest{
+		RunToken: boundTok,
+		Path:     "/acme/payment/public-lib/pub.txt",
+	}); err != nil || !res.GetFound() {
+		t.Fatalf("slice-bound ReadFile(allowed) = (%+v, %v)", res, err)
+	}
+	if _, err := handlers.WorkflowRun.ReadFile(ctx, &corev1.WorkflowReadFileRequest{
+		RunToken: boundTok,
+		Path:     "/acme/payment/private-ops/secret.txt",
+	}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("slice-bound ReadFile(outside prefix) code = %v, want PermissionDenied", status.Code(err))
 	}
 }

@@ -261,7 +261,15 @@ func (s *RunnerService) Connect(stream corev1.RunnerService_ConnectServer) error
 			if upd == nil || strings.TrimSpace(upd.GetRunId()) == "" {
 				continue
 			}
-			trackActiveEpoch(upd.GetRunId(), int(upd.GetExecutionEpoch()))
+			run, owned := s.verifyRunnerOwnsRun(ctx, runner.GetId(), upd.GetRunId())
+			if !owned {
+				conn.UntrackRun(upd.GetRunId())
+				untrackActiveEpoch(upd.GetRunId())
+				continue
+			}
+			if run.ExecutionEpoch == int(upd.GetExecutionEpoch()) {
+				trackActiveEpoch(upd.GetRunId(), int(upd.GetExecutionEpoch()))
+			}
 			finished := s.handleWorkflowRunUpdate(ctx, runner.GetId(), conn, upd)
 			if finished {
 				untrackActiveEpoch(upd.GetRunId())
@@ -382,6 +390,25 @@ func (s *RunnerService) Connect(stream corev1.RunnerService_ConnectServer) error
 	}
 }
 
+// verifyRunnerOwnsRun ensures runID is a runner-targeted run currently assigned
+// to runnerID so no connected runner can tamper with another runner's or
+// tenant's workflow run.
+func (s *RunnerService) verifyRunnerOwnsRun(ctx context.Context, runnerID, runID string) (storage.WorkflowRunRecord, bool) {
+	runnerID = strings.TrimSpace(runnerID)
+	runID = strings.TrimSpace(runID)
+	if s == nil || s.Workflows == nil || runnerID == "" || runID == "" {
+		return storage.WorkflowRunRecord{}, false
+	}
+	run, err := s.Workflows.GetRun(ctx, runID)
+	if err != nil {
+		return storage.WorkflowRunRecord{}, false
+	}
+	if run.ExecutionTarget != "runner" || strings.TrimSpace(run.AssignedRunnerID) != runnerID {
+		return storage.WorkflowRunRecord{}, false
+	}
+	return run, true
+}
+
 // handleWorkflowRunUpdate processes an epoch-fenced WorkflowRunUpdate frame
 // from a runner, acknowledging client_seq via WorkflowRunAck and finalizing
 // the run when upd.Final is true.
@@ -392,6 +419,12 @@ func (s *RunnerService) handleWorkflowRunUpdate(ctx context.Context, runnerID st
 	runID := strings.TrimSpace(upd.GetRunId())
 	epoch := int(upd.GetExecutionEpoch())
 	if runID == "" || epoch <= 0 {
+		return false
+	}
+	if _, owned := s.verifyRunnerOwnsRun(ctx, runnerID, runID); !owned {
+		if conn != nil {
+			conn.UntrackRun(runID)
+		}
 		return false
 	}
 	// Acknowledge dispatch on first live update and renew lease.
