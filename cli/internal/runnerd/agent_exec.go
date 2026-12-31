@@ -347,6 +347,7 @@ func runAgentCommand(
 func streamHarnessOutput(r io.Reader, harness, stream string, emit func(stream, line string), onSessionID func(string), onAbort func(string)) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	formatter := NewHarnessStreamFormatter(harness)
 	for scanner.Scan() {
 		raw := scanner.Text()
 		if onSessionID != nil {
@@ -359,7 +360,13 @@ func streamHarnessOutput(r io.Reader, harness, stream string, emit func(stream, 
 				onAbort(abortReason)
 			}
 		}
-		line := FormatHarnessStreamLine(harness, raw)
+		for _, line := range formatter.FormatLine(raw) {
+			if line != "" {
+				emit(stream, line)
+			}
+		}
+	}
+	for _, line := range formatter.Flush() {
 		if line != "" {
 			emit(stream, line)
 		}

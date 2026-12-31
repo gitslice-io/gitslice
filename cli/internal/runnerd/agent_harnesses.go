@@ -547,37 +547,8 @@ func FormatHarnessStreamLine(harness, rawLine string) string {
 			return strings.TrimSpace(txt)
 		}
 	case "agy":
-		eventType, _ := obj["event"].(string)
-		switch eventType {
-		case "init":
-			if initObj, ok := obj["init"].(map[string]any); ok {
-				if model, _ := initObj["model"].(string); strings.TrimSpace(model) != "" {
-					return "[init] model=" + strings.TrimSpace(model)
-				}
-			}
-			return ""
-		case "step_update":
-			if su, ok := obj["step_update"].(map[string]any); ok {
-				if delta, _ := su["text_delta"].(string); strings.TrimSpace(delta) != "" {
-					return strings.TrimSpace(delta)
-				}
-				if stepType, _ := su["step_type"].(string); stepType != "" && stepType != "user_input" && stepType != "agent_response" {
-					if state, _ := su["state"].(string); state == "ACTIVE" {
-						return "[step] " + stepType
-					}
-				}
-			}
-			return ""
-		case "result":
-			if res, ok := obj["result"].(map[string]any); ok {
-				if resp, _ := res["response"].(string); strings.TrimSpace(resp) != "" {
-					return "[result] " + strings.TrimSpace(resp)
-				}
-				if status, _ := res["status"].(string); strings.TrimSpace(status) != "" {
-					return "[result] " + strings.TrimSpace(status)
-				}
-			}
-			return ""
+		if line, handled := formatAGYEvent(obj); handled {
+			return line
 		}
 	}
 	return trimmed
