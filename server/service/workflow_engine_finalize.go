@@ -23,6 +23,14 @@ func (e *WorkflowEngine) OnRunFinalized(ctx context.Context, run storage.Workflo
 	if e == nil || e.stores.Workflows == nil || run.Phase != "completed" {
 		return
 	}
+	if run.ExecutionTarget == "runner" {
+		e.mu.Lock()
+		runnerSvc := e.runnerSvc
+		e.mu.Unlock()
+		if runnerSvc != nil {
+			runnerSvc.UntrackRun(run.AssignedRunnerID, run.ID)
+		}
+	}
 	e.revokeEphemeralAgentKeyForRun(ctx, run)
 	e.notifyRunUpdated(ctx, run)
 

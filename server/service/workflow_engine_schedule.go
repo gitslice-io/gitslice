@@ -28,9 +28,11 @@ func (e *WorkflowEngine) HandleSchedulerTick(ctx context.Context, req workflows.
 	}
 
 	// 2. Sweep expired execution leases and unacknowledged dispatches.
+	// Revalidate lease state and expiry transactionally before expiring so
+	// concurrent RenewLease / AckDispatch calls after runner reconnect win cleanly.
 	if leases, lerr := e.stores.Workflows.ListExpiredLeases(ctx, now, 50); lerr == nil {
 		for _, l := range leases {
-			if expired, err := e.stores.Workflows.ExpireStaleLease(ctx, l.RunID, l.ExecutionEpoch, "lease_expired"); err == nil && expired {
+			if expired, err := e.stores.Workflows.ExpireLeaseIfStale(ctx, l.RunID, l.ExecutionEpoch, "lease_expired", now); err == nil && expired {
 				if done, gerr := e.stores.Workflows.GetRun(ctx, l.RunID); gerr == nil {
 					e.OnRunFinalized(ctx, done)
 				}
@@ -39,7 +41,11 @@ func (e *WorkflowEngine) HandleSchedulerTick(ctx context.Context, req workflows.
 	}
 	if dispatches, derr := e.stores.Workflows.ListExpiredDispatches(ctx, now, 50); derr == nil {
 		for _, d := range dispatches {
-			_, _ = e.stores.Workflows.ExpireStaleLease(ctx, d.RunID, d.ExecutionEpoch, "dispatch_timeout")
+			if expired, err := e.stores.Workflows.ExpireLeaseIfStale(ctx, d.RunID, d.ExecutionEpoch, "dispatch_timeout", now); err == nil && expired {
+				if done, gerr := e.stores.Workflows.GetRun(ctx, d.RunID); gerr == nil {
+					e.OnRunFinalized(ctx, done)
+				}
+			}
 		}
 	}
 	if overdue, oerr := e.stores.Workflows.ListExpiredRunDeadlines(ctx, now, 50); oerr == nil {

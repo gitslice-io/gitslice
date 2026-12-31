@@ -1002,6 +1002,47 @@ func (s *WorkflowV2Store) RenewLease(ctx context.Context, runID string, epoch in
 	return nil
 }
 
+func (s *WorkflowV2Store) ListActiveRunnerLeases(ctx context.Context, runnerID, sessionID string) ([]storage.WorkflowLeaseRecord, error) {
+	runnerID = strings.TrimSpace(runnerID)
+	if runnerID == "" {
+		return nil, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if sessionID != "" {
+		rows, err = s.db.QueryContext(ctx, `
+			select l.run_id, l.execution_epoch, l.lease_id, coalesce(l.runner_id, ''), coalesce(l.runner_session_id, ''),
+			       l.dispatch_state, l.dispatch_expires_at, l.lease_state, l.lease_expires_at, l.updated_at
+			from workflow_execution_leases l
+			join workflow_runs r on r.id = l.run_id and r.execution_epoch = l.execution_epoch
+			where l.lease_state = 'active'
+			  and l.runner_id = $1
+			  and l.runner_session_id = $2
+			  and r.phase in ('running', 'waiting')
+			order by l.lease_expires_at asc
+		`, runnerID, sessionID)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			select l.run_id, l.execution_epoch, l.lease_id, coalesce(l.runner_id, ''), coalesce(l.runner_session_id, ''),
+			       l.dispatch_state, l.dispatch_expires_at, l.lease_state, l.lease_expires_at, l.updated_at
+			from workflow_execution_leases l
+			join workflow_runs r on r.id = l.run_id and r.execution_epoch = l.execution_epoch
+			where l.lease_state = 'active'
+			  and l.runner_id = $1
+			  and r.phase in ('running', 'waiting')
+			order by l.lease_expires_at asc
+		`, runnerID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanWorkflowLeases(rows)
+}
+
 func (s *WorkflowV2Store) ListExpiredLeases(ctx context.Context, now time.Time, limit int) ([]storage.WorkflowLeaseRecord, error) {
 	if limit <= 0 {
 		limit = 100
@@ -1086,11 +1127,65 @@ func (s *WorkflowV2Store) ListExpiredRunDeadlines(ctx context.Context, now time.
 }
 
 func (s *WorkflowV2Store) ExpireStaleLease(ctx context.Context, runID string, epoch int, reason string) (bool, error) {
+	return s.expireLeaseTx(ctx, runID, epoch, reason, time.Time{})
+}
+
+func (s *WorkflowV2Store) ExpireLeaseIfStale(ctx context.Context, runID string, epoch int, reason string, now time.Time) (bool, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	return s.expireLeaseTx(ctx, runID, epoch, reason, now.UTC())
+}
+
+func (s *WorkflowV2Store) expireLeaseTx(ctx context.Context, runID string, epoch int, reason string, checkNow time.Time) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	// Transactionally lock and revalidate the lease row before expiring the run,
+	// preventing races where a concurrent RenewLease or AckDispatch arrived
+	// after ListExpiredLeases / ListExpiredDispatches sampled the table.
+	var (
+		leaseState    string
+		dispatchState string
+		dispExp       sql.NullTime
+		leaseExp      time.Time
+	)
+	leaseErr := tx.QueryRowContext(ctx, `
+		select lease_state, dispatch_state, dispatch_expires_at, lease_expires_at
+		from workflow_execution_leases
+		where run_id = $1 and execution_epoch = $2
+		for update
+	`, runID, epoch).Scan(&leaseState, &dispatchState, &dispExp, &leaseExp)
+	if leaseErr != nil {
+		if errors.Is(leaseErr, sql.ErrNoRows) {
+			if !checkNow.IsZero() {
+				return false, nil
+			}
+		} else {
+			return false, leaseErr
+		}
+	} else {
+		if leaseState != "active" {
+			return false, nil
+		}
+		if !checkNow.IsZero() {
+			switch reason {
+			case "lease_expired":
+				if leaseExp.UTC().After(checkNow) {
+					return false, nil
+				}
+			case "dispatch_timeout":
+				if (dispatchState != "claimed" && dispatchState != "dispatched") ||
+					!dispExp.Valid || dispExp.Time.UTC().After(checkNow) {
+					return false, nil
+				}
+			}
+		}
+	}
+
 	conclusion := "timed_out"
 	if reason == "lease_expired" || reason == "dispatch_timeout" {
 		conclusion = "infra_error"
@@ -1109,7 +1204,7 @@ func (s *WorkflowV2Store) ExpireStaleLease(ctx context.Context, runID string, ep
 	}
 	_, _ = tx.ExecContext(ctx, `
 		update workflow_execution_leases set lease_state = 'expired', updated_at = now()
-		where run_id = $1 and execution_epoch = $2
+		where run_id = $1 and execution_epoch = $2 and lease_state = 'active'
 	`, runID, epoch)
 	return true, tx.Commit()
 }

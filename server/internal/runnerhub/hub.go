@@ -41,6 +41,9 @@ type DaemonConn struct {
 }
 
 func (c *DaemonConn) TrackRun(runID string) {
+	if runID == "" {
+		return
+	}
 	c.runsMu.Lock()
 	defer c.runsMu.Unlock()
 	if c.runs == nil {
@@ -49,11 +52,51 @@ func (c *DaemonConn) TrackRun(runID string) {
 	c.runs[runID] = struct{}{}
 }
 
-// TryReserveRun atomically reserves a capacity slot on c for runID.
-// Returns false if c is already at Capacity (when Capacity > 0) or runID is already tracked.
-func (c *DaemonConn) TryReserveRun(runID string) bool {
+func (c *DaemonConn) TrackRuns(runIDs []string) {
+	if len(runIDs) == 0 {
+		return
+	}
 	c.runsMu.Lock()
 	defer c.runsMu.Unlock()
+	if c.runs == nil {
+		c.runs = make(map[string]struct{}, len(runIDs))
+	}
+	for _, id := range runIDs {
+		if id != "" {
+			c.runs[id] = struct{}{}
+		}
+	}
+}
+
+func (c *DaemonConn) SnapshotRuns() []string {
+	c.runsMu.Lock()
+	defer c.runsMu.Unlock()
+	if len(c.runs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(c.runs))
+	for id := range c.runs {
+		out = append(out, id)
+	}
+	return out
+}
+
+// TryReserveRun atomically reserves a capacity slot on c for runID.
+// Returns false if c has been closed, is already at Capacity (when Capacity > 0),
+// or runID is already tracked.
+func (c *DaemonConn) TryReserveRun(runID string) bool {
+	select {
+	case <-c.Done:
+		return false
+	default:
+	}
+	c.runsMu.Lock()
+	defer c.runsMu.Unlock()
+	select {
+	case <-c.Done:
+		return false
+	default:
+	}
 	if c.runs == nil {
 		c.runs = map[string]struct{}{}
 	}
@@ -102,8 +145,19 @@ func (c *DaemonConn) TrySend(msg *corev1.ServerMessage) bool {
 }
 
 // RegisterDaemon adds a connection for a process of the daemon, replacing an
-// earlier connection of the same process (a reconnect).
+// earlier connection of the same process (a reconnect) while preserving its
+// tracked in-flight runs so concurrency limits are never reset on reconnect.
 func (h *Hub) RegisterDaemon(daemonID, instance string, capacity int) *DaemonConn {
+	return h.RegisterDaemonWithRuns(daemonID, instance, capacity, nil, false)
+}
+
+// RegisterDaemonWithRuns adds a connection for a process of the daemon,
+// pre-populating its tracked in-flight runs before publishing the connection to
+// dispatchers. When authoritative is false, any runs tracked on a superseded
+// connection of the same instance are merged in as well so concurrent claims
+// racing with reconnect cannot drop slot reservations. When authoritative is
+// true, initialRuns is used as the exact active set reported by the runner.
+func (h *Hub) RegisterDaemonWithRuns(daemonID, instance string, capacity int, initialRuns []string, authoritative bool) *DaemonConn {
 	conn := &DaemonConn{
 		DaemonID: daemonID,
 		Instance: instance,
@@ -111,11 +165,17 @@ func (h *Hub) RegisterDaemon(daemonID, instance string, capacity int) *DaemonCon
 		Send:     make(chan *corev1.ServerMessage, 64),
 		Done:     make(chan struct{}),
 	}
+	if len(initialRuns) > 0 {
+		conn.TrackRuns(initialRuns)
+	}
 	h.mu.Lock()
 	kept := h.daemons[daemonID][:0]
 	for _, prev := range h.daemons[daemonID] {
 		if prev.Instance == instance {
 			close(prev.Done)
+			if !authoritative {
+				conn.TrackRuns(prev.SnapshotRuns())
+			}
 			continue
 		}
 		kept = append(kept, prev)
@@ -123,6 +183,27 @@ func (h *Hub) RegisterDaemon(daemonID, instance string, capacity int) *DaemonCon
 	h.daemons[daemonID] = append(kept, conn)
 	h.mu.Unlock()
 	return conn
+}
+
+// UntrackRun removes runID from tracked runs on connections of daemonID
+// (or all daemons when daemonID is empty).
+func (h *Hub) UntrackRun(daemonID, runID string) {
+	if h == nil || runID == "" {
+		return
+	}
+	h.mu.Lock()
+	var conns []*DaemonConn
+	if daemonID != "" {
+		conns = append(conns, h.daemons[daemonID]...)
+	} else {
+		for _, list := range h.daemons {
+			conns = append(conns, list...)
+		}
+	}
+	h.mu.Unlock()
+	for _, c := range conns {
+		c.UntrackRun(runID)
+	}
 }
 
 // UnregisterDaemon removes conn from h and returns true if conn was still

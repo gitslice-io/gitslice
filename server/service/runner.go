@@ -256,6 +256,14 @@ func (s *RunnerService) NotifyCancelWorkflowRun(ctx context.Context, account, ru
 	})
 }
 
+// UntrackRun removes runID from any active connections of runnerID on this replica.
+func (s *RunnerService) UntrackRun(runnerID, runID string) {
+	if s == nil || s.hub == nil {
+		return
+	}
+	s.hub.UntrackRun(runnerID, runID)
+}
+
 func (s *RunnerService) deliverCancelWorkflowRunLocal(ctx context.Context, account, runID string, epoch int, reason string) {
 	if s == nil || s.hub == nil {
 		return
@@ -455,6 +463,11 @@ func (s *RunnerService) dispatchQueuedForRunner(ctx context.Context, runnerID st
 		return
 	}
 	for _, run := range runs {
+		select {
+		case <-conn.Done:
+			return
+		default:
+		}
 		if conn.Capacity > 0 && conn.RunCount() >= conn.Capacity {
 			return
 		}
@@ -575,7 +588,11 @@ func (s *RunnerService) claimAndPushRun(ctx context.Context, runner *corev1.Runn
 		},
 	}) {
 		conn.UntrackRun(claimed.ID)
-		_, _ = s.Workflows.ExpireStaleLease(ctx, claimed.ID, claimed.ExecutionEpoch, "runner_send_queue_full")
+		if expired, err := s.Workflows.ExpireStaleLease(ctx, claimed.ID, claimed.ExecutionEpoch, "runner_send_queue_full"); err == nil && expired && s.engine != nil {
+			if done, gerr := s.Workflows.GetRun(ctx, claimed.ID); gerr == nil {
+				s.engine.OnRunFinalized(ctx, done)
+			}
+		}
 		return false
 	}
 	if s.engine != nil {

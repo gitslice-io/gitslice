@@ -67,7 +67,7 @@ func (d *Daemon) runHeartbeat(ctx context.Context, cancel context.CancelFunc) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := d.sendDaemonMessage(ctx, HeartbeatDaemonMessage()); err != nil {
+			if err := d.sendDaemonMessage(ctx, HeartbeatDaemonMessageWithActiveRuns(d.ActiveRunsSnapshot())); err != nil {
 				cancel()
 				return
 			}

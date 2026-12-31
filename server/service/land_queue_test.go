@@ -1204,18 +1204,18 @@ func TestRunnerIdleHeartbeatDefersSQLWhenGateAsleep(t *testing.T) {
 	now := time.Now()
 
 	// Even past idleRunnerStatusEvery, an asleep explicit gate with no active runs defers SQL writes.
-	next := handlers.Runner.runnerHeartbeat(ctx, runner.Id, conn, nil, time.Time{}, now)
+	next, _ := handlers.Runner.runnerHeartbeat(ctx, runner.Id, conn, nil, time.Time{}, now)
 	if !next.IsZero() || spyRunners.calls.Load() != 0 {
 		t.Fatalf("idle heartbeat with asleep gate wrote SQL: next=%v calls=%d", next, spyRunners.calls.Load())
 	}
-	next2 := handlers.Runner.runnerHeartbeat(ctx, runner.Id, conn, nil, now, now.Add(2*idleRunnerStatusEvery))
+	next2, _ := handlers.Runner.runnerHeartbeat(ctx, runner.Id, conn, nil, now, now.Add(2*idleRunnerStatusEvery))
 	if !next2.Equal(now) || spyRunners.calls.Load() != 0 {
 		t.Fatalf("hourly heartbeat with asleep gate wrote SQL: next=%v calls=%d", next2, spyRunners.calls.Load())
 	}
 
 	// Active runs still renew SQL status even while gate is asleep.
 	conn.TrackRun("run_active")
-	nextRun := handlers.Runner.runnerHeartbeat(ctx, runner.Id, conn, nil, now, now.Add(3*idleRunnerStatusEvery))
+	nextRun, _ := handlers.Runner.runnerHeartbeat(ctx, runner.Id, conn, nil, now, now.Add(3*idleRunnerStatusEvery))
 	conn.UntrackRun("run_active")
 	if !nextRun.IsZero() || spyRunners.calls.Load() == 0 {
 		t.Fatalf("heartbeat with active run should write SQL: next=%v calls=%d", nextRun, spyRunners.calls.Load())
@@ -1224,7 +1224,7 @@ func TestRunnerIdleHeartbeatDefersSQLWhenGateAsleep(t *testing.T) {
 	// Waking the gate resumes normal SQL heartbeat updates.
 	beforeWake := spyRunners.calls.Load()
 	gate.Begin()()
-	nextAwake := handlers.Runner.runnerHeartbeat(ctx, runner.Id, conn, nil, time.Time{}, now.Add(4*idleRunnerStatusEvery))
+	nextAwake, _ := handlers.Runner.runnerHeartbeat(ctx, runner.Id, conn, nil, time.Time{}, now.Add(4*idleRunnerStatusEvery))
 	if !nextAwake.IsZero() || spyRunners.calls.Load() <= beforeWake {
 		t.Fatalf("heartbeat after gate wake did not write SQL: next=%v before=%d after=%d", nextAwake, beforeWake, spyRunners.calls.Load())
 	}

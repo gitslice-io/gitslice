@@ -163,8 +163,9 @@ func (s *WorkflowV2Store) ReplaceRootRun(_ context.Context, invocationID, expect
 				l.UpdatedAt = now
 				s.leases[id] = l
 			}
-			if r.ParentRunID == expectedCurrentRunID && (r.Phase == "queued" || r.Phase == "running" || r.Phase == "waiting") {
+			if r.Phase == "queued" || r.Phase == "running" || r.Phase == "waiting" {
 				r.Phase = "completed"
+				r.WaitingReason = "none"
 				r.Conclusion = "canceled"
 				r.Reason = "superseded"
 				r.FinishedAt = &now
@@ -173,6 +174,7 @@ func (s *WorkflowV2Store) ReplaceRootRun(_ context.Context, invocationID, expect
 			}
 		}
 	}
+	oldRoot = s.runs[expectedCurrentRunID]
 	nextRun.InvocationID = invocationID
 	nextRun.IsRoot = true
 	nextRun.ParentRunID = ""
@@ -231,6 +233,13 @@ func (s *WorkflowV2Store) RetryChildStep(_ context.Context, invocationID, parent
 		l.LeaseState = "revoked"
 		l.UpdatedAt = now
 		s.leases[oldChildRunID] = l
+	}
+	if oldChild.Phase == "queued" || oldChild.Phase == "running" || oldChild.Phase == "waiting" {
+		oldChild.Phase = "completed"
+		oldChild.WaitingReason = "none"
+		oldChild.Conclusion = "canceled"
+		oldChild.Reason = "superseded"
+		oldChild.FinishedAt = &now
 	}
 	nextChild.InvocationID = invocationID
 	nextChild.IsRoot = false

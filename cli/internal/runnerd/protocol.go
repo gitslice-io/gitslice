@@ -188,6 +188,15 @@ func HeartbeatDaemonMessage() *corev1.RunnerMessage {
 	}
 }
 
+func HeartbeatDaemonMessageWithActiveRuns(activeRuns []*corev1.ActiveRunnerRun) *corev1.RunnerMessage {
+	return &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_Heartbeat{Heartbeat: &corev1.Heartbeat{
+			ActiveRuns:         activeRuns,
+			ActiveRunsReported: true,
+		}},
+	}
+}
+
 func DetachDaemonMessage() *corev1.RunnerMessage {
 	return &corev1.RunnerMessage{Payload: &corev1.RunnerMessage_Detach{Detach: &corev1.Detach{}}}
 }

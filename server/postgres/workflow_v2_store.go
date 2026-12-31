@@ -996,7 +996,8 @@ func (s *WorkflowV2Store) ReplaceRootRun(ctx context.Context, invocationID, expe
 		return storage.WorkflowRunRecord{}, err
 	}
 
-	// Atomically retire ALL non-terminal children of the old root and revoke their leases (C5).
+	// Atomically retire the superseded root run (if still non-terminal) and ALL
+	// non-terminal children of the old root, and revoke their leases (C5).
 	if _, err := tx.ExecContext(ctx,
 		`update workflow_execution_leases set lease_state = 'revoked', updated_at = now()
 		 where run_id = $1 or run_id in (select id from workflow_runs where parent_run_id = $2)`,
@@ -1005,9 +1006,9 @@ func (s *WorkflowV2Store) ReplaceRootRun(ctx context.Context, invocationID, expe
 		return storage.WorkflowRunRecord{}, err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`update workflow_runs set phase = 'completed', conclusion = 'canceled', reason = 'superseded', finished_at = now(), updated_at = now()
-		 where parent_run_id = $1 and phase in ('queued', 'running', 'waiting')`,
-		expectedCurrentRunID,
+		`update workflow_runs set phase = 'completed', waiting_reason = 'none', conclusion = 'canceled', reason = 'superseded', finished_at = now(), updated_at = now()
+		 where (id = $1 or parent_run_id = $2) and phase in ('queued', 'running', 'waiting')`,
+		expectedCurrentRunID, expectedCurrentRunID,
 	); err != nil {
 		return storage.WorkflowRunRecord{}, err
 	}
@@ -1118,6 +1119,13 @@ func (s *WorkflowV2Store) RetryChildStep(ctx context.Context, invocationID, pare
 
 	if _, err := tx.ExecContext(ctx,
 		`update workflow_execution_leases set lease_state = 'revoked', updated_at = now() where run_id = $1`,
+		oldChildRunID,
+	); err != nil {
+		return storage.WorkflowRunRecord{}, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`update workflow_runs set phase = 'completed', waiting_reason = 'none', conclusion = 'canceled', reason = 'superseded', finished_at = now(), updated_at = now()
+		 where id = $1 and phase in ('queued', 'running', 'waiting')`,
 		oldChildRunID,
 	); err != nil {
 		return storage.WorkflowRunRecord{}, err

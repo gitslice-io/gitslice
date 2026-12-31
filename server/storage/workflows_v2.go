@@ -509,10 +509,12 @@ type WorkflowV2Store interface {
 	StartHostedRun(ctx context.Context, runID, leaseID string, pendingSeq int64, leaseTTL time.Duration) (WorkflowRunRecord, WorkflowLeaseRecord, error)
 	AckDispatch(ctx context.Context, runID string, epoch int) error
 	RenewLease(ctx context.Context, runID string, epoch int, leaseTTL time.Duration) error
+	ListActiveRunnerLeases(ctx context.Context, runnerID, sessionID string) ([]WorkflowLeaseRecord, error)
 	ListExpiredLeases(ctx context.Context, now time.Time, limit int) ([]WorkflowLeaseRecord, error)
 	ListExpiredDispatches(ctx context.Context, now time.Time, limit int) ([]WorkflowLeaseRecord, error)
 	ListExpiredRunDeadlines(ctx context.Context, now time.Time, limit int) ([]WorkflowRunRecord, error)
 	ExpireStaleLease(ctx context.Context, runID string, epoch int, reason string) (bool, error)
+	ExpireLeaseIfStale(ctx context.Context, runID string, epoch int, reason string, now time.Time) (bool, error)
 	SetRunDeadline(ctx context.Context, runID string, epoch int, deadline *time.Time) error
 	SetRunWaitingForSteps(ctx context.Context, runID string, epoch int, deadline *time.Time) error
 	ReleaseLeaseForCallback(ctx context.Context, runID string, epoch int, deadline time.Time) error

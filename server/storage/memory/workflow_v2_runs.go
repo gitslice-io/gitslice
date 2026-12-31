@@ -507,6 +507,37 @@ func (s *WorkflowV2Store) RenewLease(_ context.Context, runID string, epoch int,
 	return nil
 }
 
+func (s *WorkflowV2Store) ListActiveRunnerLeases(_ context.Context, runnerID, sessionID string) ([]storage.WorkflowLeaseRecord, error) {
+	runnerID = strings.TrimSpace(runnerID)
+	if runnerID == "" {
+		return nil, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []storage.WorkflowLeaseRecord
+	for _, l := range s.leases {
+		if l.LeaseState != "active" || l.RunnerID != runnerID {
+			continue
+		}
+		if sessionID != "" && l.RunnerSessionID != sessionID {
+			continue
+		}
+		r, ok := s.runs[l.RunID]
+		if !ok || r.ExecutionEpoch != l.ExecutionEpoch || (r.Phase != "running" && r.Phase != "waiting") {
+			continue
+		}
+		out = append(out, l)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].LeaseExpiresAt.Equal(out[j].LeaseExpiresAt) {
+			return out[i].LeaseExpiresAt.Before(out[j].LeaseExpiresAt)
+		}
+		return out[i].RunID < out[j].RunID
+	})
+	return out, nil
+}
+
 func (s *WorkflowV2Store) ListExpiredLeases(_ context.Context, now time.Time, limit int) ([]storage.WorkflowLeaseRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -554,14 +585,46 @@ func (s *WorkflowV2Store) ListExpiredRunDeadlines(_ context.Context, now time.Ti
 }
 
 func (s *WorkflowV2Store) ExpireStaleLease(_ context.Context, runID string, epoch int, reason string) (bool, error) {
+	return s.expireLeaseLocked(runID, epoch, reason, time.Time{}), nil
+}
+
+func (s *WorkflowV2Store) ExpireLeaseIfStale(_ context.Context, runID string, epoch int, reason string, now time.Time) (bool, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	return s.expireLeaseLocked(runID, epoch, reason, now.UTC()), nil
+}
+
+func (s *WorkflowV2Store) expireLeaseLocked(runID string, epoch int, reason string, checkNow time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, ok := s.runs[runID]
 	if !ok || r.ExecutionEpoch != epoch || (r.Phase != "running" && r.Phase != "waiting") {
-		return false, nil
+		return false
+	}
+	l, lok := s.leases[runID]
+	if lok && l.ExecutionEpoch == epoch {
+		if l.LeaseState != "active" {
+			return false
+		}
+		if !checkNow.IsZero() {
+			switch reason {
+			case "lease_expired":
+				if l.LeaseExpiresAt.UTC().After(checkNow) {
+					return false
+				}
+			case "dispatch_timeout":
+				if (l.DispatchState != "claimed" && l.DispatchState != "dispatched") ||
+					l.DispatchExpiresAt == nil || l.DispatchExpiresAt.UTC().After(checkNow) {
+					return false
+				}
+			}
+		}
+	} else if !checkNow.IsZero() {
+		return false
 	}
 	now := time.Now().UTC()
-	if l, lok := s.leases[runID]; lok && l.ExecutionEpoch == epoch {
+	if lok && l.ExecutionEpoch == epoch {
 		l.LeaseState = "expired"
 		l.UpdatedAt = now
 		s.leases[runID] = l
@@ -576,5 +639,5 @@ func (s *WorkflowV2Store) ExpireStaleLease(_ context.Context, runID string, epoc
 	r.FinishedAt = &now
 	r.UpdatedAt = now
 	s.runs[runID] = r
-	return true, nil
+	return true
 }

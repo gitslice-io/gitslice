@@ -360,6 +360,84 @@ func testWorkflowV2AttemptsClaimsAndVerdicts(t *testing.T, f Fixture) {
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("ListRunnerRunsSince = (%d, %v), want 1", len(runs), err)
 	}
+
+	// Verify ListActiveRunnerLeases, transactional ExpireLeaseIfStale revalidation,
+	// and ReplaceRootRun canceling non-terminal superseded runs across all backends.
+	if _, _, err := f.Workflows.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID: "inv_conf_lease", AccountID: f.AccountSlug, WorkflowID: "ci/unit", EventID: evID,
+		InvocationKey: "inv_conf_lease", RevisionDigest: "sha256:conf_rev_1", MaxAttempts: 3,
+	}); err != nil {
+		t.Fatalf("CreateOrGetInvocation(inv_conf_lease): %v", err)
+	}
+	if err := f.Workflows.CreateRootRun(ctx, storage.WorkflowRunRecord{
+		ID: "run_conf_2", AccountID: f.AccountSlug, WorkflowID: "ci/unit", InvocationID: "inv_conf_lease",
+		ChangesetID: cs.Id, PatchsetID: ps.Id, ExecutionTarget: "runner", TrustClass: "pool",
+	}); err != nil {
+		t.Fatalf("CreateRootRun(run_conf_2): %v", err)
+	}
+	if _, _, err := f.Workflows.ClaimRunnerRun(ctx, "run_conf_2", runnerA.Id, "sess-reconnect", "lease_conf_2", 0, 15*time.Second, 90*time.Second); err != nil {
+		t.Fatalf("ClaimRunnerRun(run_conf_2): %v", err)
+	}
+	activeLeases, err := f.Workflows.ListActiveRunnerLeases(ctx, runnerA.Id, "sess-reconnect")
+	if err != nil || len(activeLeases) != 1 || activeLeases[0].RunID != "run_conf_2" || activeLeases[0].LeaseID != "lease_conf_2" {
+		t.Fatalf("ListActiveRunnerLeases = (%+v, %v), want 1 lease for run_conf_2", activeLeases, err)
+	}
+	// Fresh lease must NOT expire when ExpireLeaseIfStale revalidates expiry at now.
+	if expired, err := f.Workflows.ExpireLeaseIfStale(ctx, "run_conf_2", 1, "dispatch_timeout", time.Now().UTC()); err != nil || expired {
+		t.Fatalf("ExpireLeaseIfStale(fresh dispatch) = (%v, %v), want (false, nil)", expired, err)
+	}
+	// Acking dispatch transitions to acked, so dispatch_timeout must NOT expire even at future time.
+	if err := f.Workflows.AckDispatch(ctx, "run_conf_2", 1); err != nil {
+		t.Fatalf("AckDispatch(run_conf_2): %v", err)
+	}
+	if expired, err := f.Workflows.ExpireLeaseIfStale(ctx, "run_conf_2", 1, "dispatch_timeout", time.Now().UTC().Add(time.Hour)); err != nil || expired {
+		t.Fatalf("ExpireLeaseIfStale(acked dispatch_timeout) = (%v, %v), want (false, nil)", expired, err)
+	}
+	// Lease past its TTL MUST expire via ExpireLeaseIfStale(lease_expired).
+	if expired, err := f.Workflows.ExpireLeaseIfStale(ctx, "run_conf_2", 1, "lease_expired", time.Now().UTC().Add(time.Hour)); err != nil || !expired {
+		t.Fatalf("ExpireLeaseIfStale(expired lease) = (%v, %v), want (true, nil)", expired, err)
+	}
+	activeAfterExpire, err := f.Workflows.ListActiveRunnerLeases(ctx, runnerA.Id, "sess-reconnect")
+	if err != nil || len(activeAfterExpire) != 0 {
+		t.Fatalf("ListActiveRunnerLeases after expire = (%+v, %v), want empty", activeAfterExpire, err)
+	}
+
+	// Superseded non-terminal root runs must be marked completed/canceled/superseded
+	// so they leave the claimable queue.
+	if _, _, err := f.Workflows.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID: "inv_conf_supersede", AccountID: f.AccountSlug, WorkflowID: "ci/unit", EventID: evID,
+		InvocationKey: "inv_conf_supersede", RevisionDigest: "sha256:conf_rev_1", MaxAttempts: 3,
+	}); err != nil {
+		t.Fatalf("CreateOrGetInvocation(inv_conf_supersede): %v", err)
+	}
+	if err := f.Workflows.CreateRootRun(ctx, storage.WorkflowRunRecord{
+		ID: "run_conf_queued_old", AccountID: f.AccountSlug, WorkflowID: "ci/unit", InvocationID: "inv_conf_supersede",
+		ChangesetID: cs.Id, PatchsetID: ps.Id, ExecutionTarget: "runner", TrustClass: "pool",
+	}); err != nil {
+		t.Fatalf("CreateRootRun(run_conf_queued_old): %v", err)
+	}
+	if _, err := f.Workflows.ReplaceRootRun(ctx, "inv_conf_supersede", "run_conf_queued_old", storage.WorkflowRunRecord{
+		ID: "run_conf_queued_new", AccountID: f.AccountSlug, WorkflowID: "ci/unit", InvocationID: "inv_conf_supersede",
+		ChangesetID: cs.Id, PatchsetID: ps.Id, ExecutionTarget: "runner", TrustClass: "pool", Attempt: 2,
+	}, true); err != nil {
+		t.Fatalf("ReplaceRootRun: %v", err)
+	}
+	oldRun, err := f.Workflows.GetRun(ctx, "run_conf_queued_old")
+	if err != nil {
+		t.Fatalf("GetRun(run_conf_queued_old): %v", err)
+	}
+	if oldRun.Phase != "completed" || oldRun.Conclusion != "canceled" || oldRun.Reason != "superseded" || oldRun.SupersededByRunID != "run_conf_queued_new" {
+		t.Fatalf("superseded old run = %+v, want phase=completed conclusion=canceled reason=superseded superseded_by=run_conf_queued_new", oldRun)
+	}
+	claimable, err := f.Workflows.ListClaimableRunnerRuns(ctx, 50)
+	if err != nil {
+		t.Fatalf("ListClaimableRunnerRuns: %v", err)
+	}
+	for _, r := range claimable {
+		if r.ID == "run_conf_queued_old" {
+			t.Fatalf("superseded run %s must not remain in claimable queue", r.ID)
+		}
+	}
 }
 
 func testSecretPathPrecedenceAndUniqueness(t *testing.T, f Fixture) {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -27,8 +28,9 @@ const (
 )
 
 type activeRunEntry struct {
-	epoch  int32
-	cancel context.CancelFunc
+	epoch   int32
+	leaseID string
+	cancel  context.CancelFunc
 }
 
 func (d *Daemon) HandleAssignRuns(req *corev1.AssignRuns) {
@@ -123,7 +125,7 @@ func (d *Daemon) handleAssignedRun(
 
 	baseCtx := d.checkBaseContext()
 	runCtx, cancel := context.WithCancel(baseCtx)
-	if !d.startActiveRun(runID, epoch, cancel) {
+	if !d.startActiveRun(runID, epoch, leaseID, cancel) {
 		cancel()
 		return
 	}
@@ -152,6 +154,11 @@ func (d *Daemon) handleAssignedRun(
 		seqMu.Unlock()
 	}
 
+	// Acknowledge assignment immediately before waiting for a local execution
+	// slot so the 90-second server dispatch deadline does not expire if another
+	// slot is momentarily draining.
+	emitRunning()
+
 	slotHeld := false
 	releaseSlot := func() {
 		if slotHeld {
@@ -169,7 +176,6 @@ func (d *Daemon) handleAssignedRun(
 			return
 		}
 	}
-	emitRunning()
 
 	// Dispatch BYOA action == "agent" through the unified AssignRuns loop.
 	if strings.EqualFold(strings.TrimSpace(run.GetAction()), "agent") || run.GetAgent() != nil {
@@ -794,7 +800,7 @@ func (d *Daemon) emitSetupFailureForAssignRuns(req *corev1.AssignRuns, err error
 		}
 		runID := strings.TrimSpace(run.GetRunId())
 		epoch := run.GetExecutionEpoch()
-		if !d.startActiveRun(runID, epoch, func() {}) {
+		if !d.startActiveRun(runID, epoch, run.GetLeaseId(), func() {}) {
 			continue
 		}
 		masked := CheckSecretMasker(run).Mask(err.Error())
@@ -807,7 +813,7 @@ func recentRunKey(runID string, epoch int32) string {
 	return fmt.Sprintf("%s#%d", strings.TrimSpace(runID), epoch)
 }
 
-func (d *Daemon) startActiveRun(runID string, epoch int32, cancel context.CancelFunc) bool {
+func (d *Daemon) startActiveRun(runID string, epoch int32, leaseID string, cancel context.CancelFunc) bool {
 	runID = strings.TrimSpace(runID)
 	if runID == "" {
 		return false
@@ -823,8 +829,34 @@ func (d *Daemon) startActiveRun(runID string, epoch int32, cancel context.Cancel
 	if _, ok := d.recentCheckRuns[recentRunKey(runID, epoch)]; ok {
 		return false
 	}
-	d.checkRuns[runID] = activeRunEntry{epoch: epoch, cancel: cancel}
+	d.checkRuns[runID] = activeRunEntry{epoch: epoch, leaseID: strings.TrimSpace(leaseID), cancel: cancel}
 	return true
+}
+
+// ActiveRunsSnapshot returns a deterministic snapshot of all workflow runs
+// currently active on this runner daemon, for registration and heartbeat
+// reconciliation across reconnects and server deploys.
+func (d *Daemon) ActiveRunsSnapshot() []*corev1.ActiveRunnerRun {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.checkRuns) == 0 {
+		return nil
+	}
+	out := make([]*corev1.ActiveRunnerRun, 0, len(d.checkRuns))
+	for runID, entry := range d.checkRuns {
+		if runID == "" || entry.epoch <= 0 {
+			continue
+		}
+		out = append(out, &corev1.ActiveRunnerRun{
+			RunId:          runID,
+			ExecutionEpoch: entry.epoch,
+			LeaseId:        entry.leaseID,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].GetRunId() < out[j].GetRunId()
+	})
+	return out
 }
 
 func (d *Daemon) clearActiveRun(runID string, epoch int32) {

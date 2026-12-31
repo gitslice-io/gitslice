@@ -71,29 +71,14 @@ func (s *RunnerService) Connect(stream corev1.RunnerService_ConnectServer) error
 
 	eventsOnly := isEventsOnlyRunnerRuntime(reg.GetRuntime())
 	capacity := int(max(reg.GetConcurrency(), 0))
-	var conn *runnerhub.DaemonConn
-	if eventsOnly {
-		conn = &runnerhub.DaemonConn{
-			DaemonID: runner.GetId(),
-			Instance: storage.InstanceKey(runner.GetId(), reg.GetInstanceId()),
-			Send:     make(chan *corev1.ServerMessage, 64),
-			Done:     make(chan struct{}),
-		}
-		s.registerEventsConn(conn)
-	} else {
-		conn = s.hub.RegisterDaemon(runner.GetId(), storage.InstanceKey(runner.GetId(), reg.GetInstanceId()), capacity)
-		s.untrackStandbyDaemon(runner.GetId())
-	}
-
-	var lastConnLeaseAt time.Time
-	if s.leases != nil && !eventsOnly {
-		_, _ = s.leases.TryAcquireLease(ctx, storage.DaemonConnLeaseName(runner.GetId()), s.runnerConnLeaseOwner(), runnerConnLeaseTTL)
-		lastConnLeaseAt = time.Now()
-	}
+	instanceKey := storage.InstanceKey(runner.GetId(), reg.GetInstanceId())
 
 	activeRunEpochs := map[string]int{}
 	var activeMu sync.Mutex
 	trackActiveEpoch := func(runID string, epoch int) {
+		if runID == "" || epoch <= 0 {
+			return
+		}
 		activeMu.Lock()
 		activeRunEpochs[runID] = epoch
 		activeMu.Unlock()
@@ -102,6 +87,34 @@ func (s *RunnerService) Connect(stream corev1.RunnerService_ConnectServer) error
 		activeMu.Lock()
 		delete(activeRunEpochs, runID)
 		activeMu.Unlock()
+	}
+
+	var staleCancels []*corev1.CancelAssignedRun
+	var conn *runnerhub.DaemonConn
+	if eventsOnly {
+		conn = &runnerhub.DaemonConn{
+			DaemonID: runner.GetId(),
+			Instance: instanceKey,
+			Send:     make(chan *corev1.ServerMessage, 64),
+			Done:     make(chan struct{}),
+		}
+		s.registerEventsConn(conn)
+	} else {
+		restoredRunIDs, restoredEpochs, cancels := s.reconcileRunnerActiveLeasesOnConnect(ctx, runner.GetId(), instanceKey, reg)
+		staleCancels = cancels
+		for runID, epoch := range restoredEpochs {
+			activeRunEpochs[runID] = epoch
+		}
+		// Pre-populate restored in-flight runs atomically before publishing conn
+		// to the hub so concurrent dispatchers immediately see occupied slots.
+		conn = s.hub.RegisterDaemonWithRuns(runner.GetId(), instanceKey, capacity, restoredRunIDs, reg.GetActiveRunsReported())
+		s.untrackStandbyDaemon(runner.GetId())
+	}
+
+	var lastConnLeaseAt time.Time
+	if s.leases != nil && !eventsOnly {
+		_, _ = s.leases.TryAcquireLease(ctx, storage.DaemonConnLeaseName(runner.GetId()), s.runnerConnLeaseOwner(), runnerConnLeaseTTL)
+		lastConnLeaseAt = time.Now()
 	}
 
 	detached := false
@@ -166,9 +179,16 @@ func (s *RunnerService) Connect(stream corev1.RunnerService_ConnectServer) error
 	}()
 
 	if !eventsOnly {
-		go func() {
-			s.dispatchQueuedForRunner(ctx, runner.GetId(), conn)
-		}()
+		for _, cancelMsg := range staleCancels {
+			conn.TrySend(&corev1.ServerMessage{
+				Payload: &corev1.ServerMessage_CancelRun{CancelRun: cancelMsg},
+			})
+		}
+		if conn.Capacity <= 0 || conn.RunCount() < conn.Capacity {
+			go func() {
+				s.dispatchQueuedForRunner(ctx, runner.GetId(), conn)
+			}()
+		}
 	}
 
 	var eventSubCancel context.CancelFunc
@@ -216,17 +236,38 @@ func (s *RunnerService) Connect(stream corev1.RunnerService_ConnectServer) error
 		}
 		switch p := msg.Payload.(type) {
 		case *corev1.RunnerMessage_Heartbeat:
-			if !conn.HasRuns() && s.gate != nil && !s.gate.Awake() {
+			hb := p.Heartbeat
+			if !conn.HasRuns() && len(hb.GetActiveRuns()) == 0 && s.gate != nil && !s.gate.Awake() {
 				continue
 			}
 			now := time.Now()
-			activeMu.Lock()
-			epochsSnapshot := make(map[string]int, len(activeRunEpochs))
-			for k, v := range activeRunEpochs {
-				epochsSnapshot[k] = v
+			var epochsSnapshot map[string]int
+			if hb != nil && hb.GetActiveRunsReported() {
+				reported := make(map[string]int, len(hb.GetActiveRuns()))
+				for _, ar := range hb.GetActiveRuns() {
+					rid := strings.TrimSpace(ar.GetRunId())
+					ep := int(ar.GetExecutionEpoch())
+					if rid == "" || ep <= 0 {
+						continue
+					}
+					reported[rid] = ep
+					conn.TrackRun(rid)
+					trackActiveEpoch(rid, ep)
+				}
+				epochsSnapshot = reported
+			} else {
+				activeMu.Lock()
+				epochsSnapshot = make(map[string]int, len(activeRunEpochs))
+				for k, v := range activeRunEpochs {
+					epochsSnapshot[k] = v
+				}
+				activeMu.Unlock()
 			}
-			activeMu.Unlock()
-			nextIdleAt := s.runnerHeartbeat(ctx, runner.GetId(), conn, epochsSnapshot, idleStatusAt, now)
+			nextIdleAt, staleRuns := s.runnerHeartbeat(ctx, runner.GetId(), conn, epochsSnapshot, idleStatusAt, now)
+			for _, staleRunID := range staleRuns {
+				untrackActiveEpoch(staleRunID)
+				conn.UntrackRun(staleRunID)
+			}
 			if nextIdleAt.IsZero() {
 				if s.leases != nil && (lastConnLeaseAt.IsZero() || now.Sub(lastConnLeaseAt) >= runnerConnBusyRenewEvery) {
 					_, _ = s.leases.TryAcquireLease(ctx, storage.DaemonConnLeaseName(runner.GetId()), s.runnerConnLeaseOwner(), runnerConnLeaseTTL)
@@ -519,35 +560,134 @@ func (s *RunnerService) handleWorkflowRunUpdate(ctx context.Context, runnerID st
 	return true
 }
 
-func (s *RunnerService) runnerHeartbeat(ctx context.Context, runnerID string, conn *runnerhub.DaemonConn, activeEpochs map[string]int, idleStatusAt, now time.Time) time.Time {
-	if !conn.HasRuns() && s.gate != nil && !s.gate.Awake() {
-		return idleStatusAt
+// reconcileRunnerActiveLeasesOnConnect restores occupied execution slots and
+// active execution epochs when a runner reconnects (e.g. after a server deploy
+// or transient stream drop), preventing duplicate capacity allocation and
+// premature lease expiration.
+//
+// When reg.ActiveRunsReported is true (upgraded runners), the runner's active
+// run list is verified against active DB leases for runnerID; verified active
+// runs are restored and renewed, while runs whose leases already expired or
+// were revoked are queued for CancelAssignedRun.
+//
+// When reg.ActiveRunsReported is false (existing v0.5.0 runners), all active
+// DB leases matching (runnerID, instanceKey) are restored to reserve capacity,
+// and acked leases immediately resume renewal.
+func (s *RunnerService) reconcileRunnerActiveLeasesOnConnect(
+	ctx context.Context,
+	runnerID, instanceKey string,
+	reg *corev1.RegisterRunner,
+) (restoredRunIDs []string, restoredEpochs map[string]int, staleCancels []*corev1.CancelAssignedRun) {
+	restoredEpochs = map[string]int{}
+	if s == nil || s.Workflows == nil || runnerID == "" {
+		return []string{}, restoredEpochs, nil
 	}
-	if s.activityGate().Awake() || conn.HasRuns() {
+
+	if reg != nil && reg.GetActiveRunsReported() {
+		allLeases, err := s.Workflows.ListActiveRunnerLeases(ctx, runnerID, "")
+		if err != nil {
+			// Fall back safely: still track the runner-reported run IDs so we
+			// never exceed runner concurrency even during transient DB errors.
+			restoredRunIDs = make([]string, 0, len(reg.GetActiveRuns()))
+			for _, ar := range reg.GetActiveRuns() {
+				rid := strings.TrimSpace(ar.GetRunId())
+				ep := int(ar.GetExecutionEpoch())
+				if rid == "" || ep <= 0 {
+					continue
+				}
+				restoredRunIDs = append(restoredRunIDs, rid)
+				restoredEpochs[rid] = ep
+			}
+			return restoredRunIDs, restoredEpochs, nil
+		}
+		leaseByRun := make(map[string]storage.WorkflowLeaseRecord, len(allLeases))
+		for _, l := range allLeases {
+			leaseByRun[l.RunID] = l
+		}
+		restoredRunIDs = make([]string, 0, len(reg.GetActiveRuns()))
+		seen := make(map[string]struct{}, len(reg.GetActiveRuns()))
+		for _, ar := range reg.GetActiveRuns() {
+			rid := strings.TrimSpace(ar.GetRunId())
+			ep := int(ar.GetExecutionEpoch())
+			if rid == "" || ep <= 0 {
+				continue
+			}
+			if _, dup := seen[rid]; dup {
+				continue
+			}
+			seen[rid] = struct{}{}
+			l, ok := leaseByRun[rid]
+			leaseMatches := ok && l.ExecutionEpoch == ep &&
+				(strings.TrimSpace(ar.GetLeaseId()) == "" || l.LeaseID == "" || strings.TrimSpace(ar.GetLeaseId()) == l.LeaseID)
+			if !leaseMatches {
+				staleCancels = append(staleCancels, &corev1.CancelAssignedRun{
+					RunId:          rid,
+					ExecutionEpoch: int32(ep),
+					Reason:         "lease_expired",
+				})
+				continue
+			}
+			restoredRunIDs = append(restoredRunIDs, rid)
+			restoredEpochs[rid] = ep
+			_ = s.Workflows.AckDispatch(ctx, rid, ep)
+			_ = s.Workflows.RenewLease(ctx, rid, ep, defaultRunnerLeaseTTL)
+		}
+		return restoredRunIDs, restoredEpochs, staleCancels
+	}
+
+	// Legacy runner (active_runs_reported == false): restore active leases owned
+	// by this exact runner process (runner_id + runner_session_id == instanceKey).
+	leases, err := s.Workflows.ListActiveRunnerLeases(ctx, runnerID, instanceKey)
+	if err != nil {
+		// Return nil so RegisterDaemonWithRuns still preserves prev.SnapshotRuns().
+		return nil, restoredEpochs, nil
+	}
+	restoredRunIDs = make([]string, 0, len(leases))
+	for _, l := range leases {
+		if l.RunID == "" || l.ExecutionEpoch <= 0 {
+			continue
+		}
+		restoredRunIDs = append(restoredRunIDs, l.RunID)
+		if l.DispatchState == "acked" {
+			restoredEpochs[l.RunID] = l.ExecutionEpoch
+			_ = s.Workflows.RenewLease(ctx, l.RunID, l.ExecutionEpoch, defaultRunnerLeaseTTL)
+		}
+	}
+	return restoredRunIDs, restoredEpochs, nil
+}
+
+func (s *RunnerService) runnerHeartbeat(ctx context.Context, runnerID string, conn *runnerhub.DaemonConn, activeEpochs map[string]int, idleStatusAt, now time.Time) (time.Time, []string) {
+	if !conn.HasRuns() && len(activeEpochs) == 0 && s.gate != nil && !s.gate.Awake() {
+		return idleStatusAt, nil
+	}
+	if s.activityGate().Awake() || conn.HasRuns() || len(activeEpochs) > 0 {
 		if !idleStatusAt.IsZero() {
 			_ = s.Runners.SetRunnerStandby(ctx, runnerID, time.Time{})
 		}
 		_ = s.Runners.SetRunnerStatus(ctx, runnerID, "online")
+		var staleRuns []string
 		if s.Workflows != nil {
 			for runID, epoch := range activeEpochs {
-				_ = s.Workflows.RenewLease(ctx, runID, epoch, defaultRunnerLeaseTTL)
+				if err := s.Workflows.RenewLease(ctx, runID, epoch, defaultRunnerLeaseTTL); errors.Is(err, storage.ErrStaleEpoch) {
+					staleRuns = append(staleRuns, runID)
+				}
 			}
 		}
-		return time.Time{}
+		return time.Time{}, staleRuns
 	}
 	if !idleStatusAt.IsZero() && now.Sub(idleStatusAt) < idleRunnerStatusEvery {
-		return idleStatusAt
+		return idleStatusAt, nil
 	}
 	if err := s.Runners.SetRunnerStatus(ctx, runnerID, "online"); err != nil {
-		return idleStatusAt
+		return idleStatusAt, nil
 	}
 	if err := s.Runners.SetRunnerStandby(ctx, runnerID, now.Add(idleRunnerStatusEvery+storage.DaemonStaleAfter)); err != nil {
-		return idleStatusAt
+		return idleStatusAt, nil
 	}
 	if s.leases != nil {
 		_, _ = s.leases.TryAcquireLease(ctx, storage.DaemonConnLeaseName(runnerID), s.runnerConnLeaseOwner(), runnerConnLeaseTTL)
 	}
-	return now
+	return now, nil
 }
 
 func runnerSeenAfter(currentRFC, observedRFC string) bool {

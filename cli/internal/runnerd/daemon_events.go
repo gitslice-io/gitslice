@@ -11,7 +11,7 @@ import (
 func (d *Daemon) HandleServerMessage(ctx context.Context, cancel context.CancelFunc, msg *corev1.ServerMessage) {
 	switch payload := msg.GetPayload().(type) {
 	case *corev1.ServerMessage_Ping:
-		if err := d.sendDaemonMessage(ctx, HeartbeatDaemonMessage()); err != nil {
+		if err := d.sendDaemonMessage(ctx, HeartbeatDaemonMessageWithActiveRuns(d.ActiveRunsSnapshot())); err != nil {
 			cancel()
 		}
 	case *corev1.ServerMessage_AssignRuns:
@@ -75,12 +75,16 @@ func (d *Daemon) sendDaemonMessage(ctx context.Context, msg *corev1.RunnerMessag
 
 func (d *Daemon) registerDaemonMessage(name, runtimeName, instanceID string, concurrency int) *corev1.RunnerMessage {
 	msg := RegisterDaemonMessageWithLabels(name, runtimeName, d.Host.Version, instanceID, concurrency, !checkexec.RequireContainerChecks(), d.Labels)
-	if reg := msg.GetRegister(); reg != nil && reg.GetMetadata() != nil {
-		if len(d.AgentHarnesses) > 0 {
-			reg.Metadata.AgentHarnesses = append([]string(nil), d.AgentHarnesses...)
-		}
-		if d.AgentSandbox != "" {
-			reg.Metadata.AgentSandbox = d.AgentSandbox
+	if reg := msg.GetRegister(); reg != nil {
+		reg.ActiveRuns = d.ActiveRunsSnapshot()
+		reg.ActiveRunsReported = true
+		if reg.GetMetadata() != nil {
+			if len(d.AgentHarnesses) > 0 {
+				reg.Metadata.AgentHarnesses = append([]string(nil), d.AgentHarnesses...)
+			}
+			if d.AgentSandbox != "" {
+				reg.Metadata.AgentSandbox = d.AgentSandbox
+			}
 		}
 	}
 	return msg

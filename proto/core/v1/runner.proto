@@ -143,6 +143,12 @@ message StandbyPollResponse {
   string latest_cli_version = 8;
 }
 
+message ActiveRunnerRun {
+  string run_id = 1;
+  int32 execution_epoch = 2;
+  string lease_id = 3;
+}
+
 message RegisterRunner {
   string name = 1;
   string runtime = 2;
@@ -152,9 +158,21 @@ message RegisterRunner {
   string instance_id = 6;
   int32 concurrency = 7;
   RunnerMetadata metadata = 8;
+  // Active workflow runs currently executing on this runner instance.
+  // When active_runs_reported is true, the server reconciles occupied capacity
+  // and lease renewals against this list; older runners leave it false and
+  // fall back to server-side active lease recovery.
+  repeated ActiveRunnerRun active_runs = 9;
+  bool active_runs_reported = 10;
 }
 
-message Heartbeat {}
+message Heartbeat {
+  // Active workflow runs currently executing on this runner instance.
+  // When active_runs_reported is true, the server uses this list to confirm
+  // active runs and keep their execution leases renewed.
+  repeated ActiveRunnerRun active_runs = 1;
+  bool active_runs_reported = 2;
+}
 
 message ServerMessage {
   oneof payload {
