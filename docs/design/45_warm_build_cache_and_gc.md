@@ -1,6 +1,6 @@
 # 45. Warm Build-Cache Slices, FastCDC Chunking & Object-Store GC
 
-Related: [02_storage.md](02_storage.md), [03_core_api.md](03_core_api.md), [04_cli_design.md](04_cli_design.md), [30_lazy_workspaces.md](30_lazy_workspaces.md), [34_automations.md](34_automations.md).
+Related: [02_storage.md](02_storage.md), [03_core_api.md](03_core_api.md), [04_cli_design.md](04_cli_design.md), [30_lazy_workspaces.md](30_lazy_workspaces.md), [34_workflows_and_checks.md](34_workflows_and_checks.md).
 
 ---
 

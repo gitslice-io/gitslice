@@ -337,7 +337,14 @@ Both ends replace secret values with `***` in a check's log and summary
   `AllowPatchsetSecrets` / `gs cs allow-secrets`.
 - **Workflows & Checks:** Folder-scoped `.gitslice/config.yaml` (`checks:`) and
   `.gitslice/workflows/*.yaml` runs read secrets at their defining folder
-  ([34_workflows_and_checks.md](34_workflows_and_checks.md)).
+  ([34_workflows_and_checks.md](34_workflows_and_checks.md)). When an authorized
+  run declares a secret (or template secret binding target) that is missing at
+  `run.Folder` — or when `SecretValuesAt` returns an error — both runner
+  dispatch (`RunnerService`) and hosted execution (`WorkflowRunService.StartRun`)
+  fail closed pre-launch (`config_error` / `infra_error`, or
+  `FailedPrecondition` on hosted `StartRun`) naming the missing secret(s) and
+  folder, while secretless untrusted/preview runs (`canInjectRunSecrets == false`)
+  continue to run without secrets.
 - **Encryption AAD:** Ciphertexts use `enc:v2:` AES-GCM with AAD binding
   (`server/internal/secretbox/secretbox.go`).
 

@@ -62,7 +62,7 @@ Most teams adopting coding agents don't hit merge-queue limits first — they fi
 2. **Extreme fast checkout when cold start matters.** In ephemeral cloud agent sandboxes, autoscaled CI runners, and burst multi-agent fan-out (where there is no warm local disk cache), `gs init --lazy` mounts a **100 GiB monorepo in ~200 ms on ~3 MiB of disk** and streams directory trees and files only when accessed — without forcing agents to guess `git sparse-checkout` cones up front.
 3. **Adopt alongside GitHub with zero workflow change.** Run any slice in **follower mode (`--mode follow --open-prs`)** so GitHub remains your source of truth. Webhooks and polling ingest `main` continuously — automatically hydrating **Git LFS** binaries and **submodules** — while draft changesets open real GitHub PRs (preserving untouched LFS pointers and `160000` submodule gitlinks) that go through your existing reviews, Actions, and merge queue ([Git mirrors guide](https://gitslice.io/blogs/slice-git-mirrors)).
 4. **Hot-file & lockfile safety + parallel landing.** A clean 3-way text merge of `package-lock.json`, `pnpm-lock.yaml`, or `Cargo.lock` can still be semantically wrong. Per-path `.gitslice/config.yaml` (`merge:`) rules enforce **`merge: recheck`**, **`merge: regenerate`** (automatically running your regenerator via CI daemon writeback or locally in `gs sync`), and **`recheck_on_base_change: true`**. When you outgrow a serialized merge queue, path-scoped parallel admission lets disjoint changes land with **0 push retries**.
-5. **Server-enforced gates & built for agents.** Account-owned agent enrollment (`gs agent enroll`), native CLI (`gs`) and zero-checkout stdio/HTTP MCP (`gs mcp`), encrypted folder secrets, admin-approved `.gitslice/config.yaml` policy files, and label-first CI & automation runners (`gs runner start --account <acct> --label ci`).
+5. **Server-enforced gates & built for agents.** Account-owned agent enrollment (`gs agent enroll`), native CLI (`gs`) and zero-checkout stdio/HTTP MCP (`gs mcp`), encrypted folder secrets, admin-approved `.gitslice/config.yaml` policy files, and label-first CI & workflow runners (`gs runner start --account <acct> --label ci`).
 
 ## Benchmarks
 
@@ -170,7 +170,7 @@ Every push to `main` is verified automatically on both Gitslice CI and [GitHub A
 
 - **Go unit & build checks:** `gofmt`, standalone `GOWORK=off go vet ./...` and `go test ./...` across all 6 in-repo Go modules (`proto`, `contracts`, `codeintel`, `server`, `cli`, root — consuming `core`, `vfs`, and `client*` from their standalone sibling slices), `go build ./cmd/...`, plus macOS and Windows cross-compilation.
 - **Database E2E suites:** PostgreSQL 16 (`server/postgres`, `tests/cli`, `tests/rpc`), MySQL 8.0, and TiDB storage conformance tests.
-- **Disjoint sibling slices:** [`gitslice/web`](https://gitslice.io/slices/gitslice/web) and [`gitslice/workers`](https://gitslice.io/slices/gitslice/workers) run their own self-contained CI and deploy automations in their own slices ([why we split into disjoint slices](https://gitslice.io/blogs/disjoint-slices-real-boundaries)).
+- **Disjoint sibling slices:** [`gitslice/web`](https://gitslice.io/slices/gitslice/web) and [`gitslice/workers`](https://gitslice.io/slices/gitslice/workers) run their own self-contained CI and deploy workflows in their own slices ([why we split into disjoint slices](https://gitslice.io/blogs/disjoint-slices-real-boundaries)).
 
 ## How It Works
 
@@ -194,7 +194,7 @@ Every push to `main` is verified automatically on both Gitslice CI and [GitHub A
 - **Changeset:** the unit of review and submit. Every iteration is an immutable **patchset**.
 - **Hot-file rules (`.gitslice/config.yaml` `merge:`):** per-path `recheck`, CI/local `regenerate`, and `recheck_on_base_change` rules so lockfiles and generated files never land broken after a text merge.
 - **Submit:** validates touched paths against head, enforces required checks and approvals, merges or regenerates where configured, and publishes atomically to the global graph (or lands through a GitHub PR in follower mode).
-- **Runner daemon:** runs folder-scoped checks, regenerators, and `runs_on` automations in containers on any machine (`gs runner start`) and reports results to the server.
+- **Runner daemon:** runs folder-scoped checks, regenerators, and `runs_on` workflows in containers on any machine (`gs runner start`) and reports results to the server.
 
 ## Git, and What Else
 

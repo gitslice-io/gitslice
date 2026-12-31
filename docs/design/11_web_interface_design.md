@@ -126,7 +126,7 @@ The app uses a **single-column top-bar shell** with **no persistent sidebar**:
 | `/accounts/$account/secrets` | `appRoute` | Auth | Redirect | Redirects to `/accounts/$account?tab=secrets` |
 | `/accounts/$account` | `publicAppRoute` | Public | `AccountPage` | Public/authenticated account profile, slices, **Workflows Hub** (`?tab=workflows`: Scheduled, Manual runbooks, Triggered, Checks, paginated Recent Runs with live feed, projection problems), agents, runners, groups, people, and secrets tabs (SSR prefetches `accountProfileQuery` and `accountSlicesQuery`) |
 | `/accounts/$account/workflows/$` | `publicAppRoute` | Public | `WorkflowDetailPage` | Dedicated workflow detail page (splat ID support) with capability badges, trigger/schedule/filter/runner metadata, `config_file@definition_commit` link, Run now modal, and paginated run history |
-| `/slices/$account/$slice` | `publicAppRoute` | Public | `SliceDetailPage` | Unified `SliceTabHeader` browser (Code, Automations, Access), README, rich viewers, SCIP symbol popover, blame, history, folder policy drawer, Checkout menu (SSR via `loadSliceDetail`, OpenGraph `sliceHead`) |
+| `/slices/$account/$slice` | `publicAppRoute` | Public | `SliceDetailPage` | Unified `SliceTabHeader` browser (Code, Workflows, Access), README, rich viewers, SCIP symbol popover, blame, history, folder policy drawer, Checkout menu (SSR via `loadSliceDetail`, OpenGraph `sliceHead`) |
 | `/slices/$account/$slice/issues`, `/slices/$account/$slice/issues/$number` | `publicAppRoute` | Public | `SliceIssuesPage` / `SliceIssueDetailPage` | Slice issue tracker; `<account>/home/issues` aggregates across all readable slices in `<account>` (`?exact=1` scopes to home only) |
 | `/slices/$account/$slice/releases` | `publicAppRoute` | Public | `SliceReleasesPage` | Native slice tags, releases, and downloadable release assets |
 | `/slices/$account/$slice/settings` | `appRoute` | Auth | `SliceSettingsPage` | Slice administration panels (SSR prefetches slice + `sliceGitMirrorQuery`) |
@@ -177,8 +177,7 @@ CSS:
 ### 5.1 Slice Detail & Rich File Viewers (`/slices/$account/$slice`)
 
 `SliceDetailPage` displays the slice's directory tree, inline README, file
-viewers, commit history drawer, blame view, and folder policy/automations
-drawer. Search params (`?path=...&at=...`) address any file, directory, or
+viewers, commit history drawer, blame view, and folder policy drawer. Search params (`?path=...&at=...`) address any file, directory, or
 commit inside the slice.
 
 #### Rich File Viewers (`web/src/components/source/`)

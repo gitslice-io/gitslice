@@ -14,8 +14,8 @@ Compose and Kubernetes Helm chart).
   (pass `--preserve-root` for `gitslice/src/`).
 - **CI checks:** Defined directly in `.gitslice/config.yaml` (and sibling
   `//gitslice/web/.gitslice/config.yaml`, `//gitslice/workers/.gitslice/config.yaml`) as
-  daemon-container `action.bash` automations on the account's CI runner pool
-  ([34_automations.md](34_automations.md)). Required checks gate submit
+  `version: 2` `checks:` on the account's container runner pool
+  ([34_workflows_and_checks.md](34_workflows_and_checks.md)). Required checks gate submit
   (`gofmt`, `vet`, `test`, `build`, `proto`, `e2e-postgres`, `e2e-cli`,
   `e2e-rpc`, `e2e-mysql`, `e2e-tidb`, `github-ci`, and web/worker checks on
   touched subtrees).
@@ -33,7 +33,7 @@ Ubuntu 24.04 Linux VM (`ops/vm/`), while durable objects, edge caching, web SSR,
 and serverless automation/CI dispatch run on Cloudflare:
 
 ```text
-  gs CLI / git / Web Worker (gitslice.io) / Doorbell / Automation Dispatch
+  gs CLI / git / Web Worker (gitslice.io) / Doorbell / Workflow Dispatch
                              │
                              ▼ (HTTPS / HTTP/2 / gRPC)
                   ┌──────────────────────┐
@@ -81,16 +81,20 @@ and serverless automation/CI dispatch run on Cloudflare:
 
 ### Automated Deploys From Gitslice (`.gitslice/config.yaml` & `.gitslice/workflows/*.yaml`)
 
-Production deployments, manual operational runbooks (`//gitslice/ops/.gitslice/workflows/*.yaml`), web deploy/rollback workflows (`//gitslice/web/.gitslice/workflows/*.yaml`), and scheduled engineering loops (`//gitslice/.gitslice/workflows/*.yaml`) run directly from `gitslice/gitslice` `main` on the production VM runner pool (`runs_on: [prod-vm]`):
+Production deployments, manual operational runbooks (`//gitslice/ops/.gitslice/workflows/*.yaml`), web deploy/rollback workflows (`//gitslice/web/.gitslice/workflows/*.yaml`), and scheduled engineering loops (`//gitslice/.gitslice/workflows/*.yaml`) run directly from `gitslice/gitslice` `main` on the production VM runner (`runs_on: { self_hosted: [prod-vm], host_exec: true }`):
 
-- **Server (`deploy-server-vm`, `rollback-server-vm`, `concurrency_group: prod-vm-server`):**
-  1. Triggered automatically on landings touching Go/ops paths (`on: [push, manual]`,
-     `concurrency: collapse-queued`).
-  2. Compiles a static `linux/amd64` `gitslice-server` binary with persistent
-     local Go caches (`GOMAXPROCS=2`) and invokes `/opt/gitslice/bin/activate.sh`,
-     which stages `/opt/gitslice/releases/<sha>/gitslice-server`, runs
-     `-migrate-only` before swapping, atomically updates `/opt/gitslice/current`,
-     restarts `gitslice-server`, and checks `/readyz`.
+- **Server (`deploy-server-vm`, `rollback-server-vm`, `concurrency: { group: prod-vm-server, scope: workflow, policy: serial }`):**
+  1. Triggered automatically on landings touching Go/ops paths (`on: { push: ..., manual: ... }`).
+  2. Compiles a static `linux/amd64` `gitslice-server` binary using the persistent
+     deploy cache at `/var/lib/gitslice-deployer/.cache/gitslice-deploy`
+     (overridable via `GITSLICE_DEPLOY_CACHE_ROOT`, coordinated with scheduled
+     `ops/vm/prune-deploy-cache.sh` via shared/exclusive `flock` on
+     `$CACHE_ROOT/.prune.lock`, `GOMAXPROCS=2`) and invokes
+     `/opt/gitslice/bin/activate.sh`, which stages
+     `/opt/gitslice/releases/<sha>/gitslice-server`, runs `-migrate-only` before
+     swapping, atomically updates `/opt/gitslice/current`, recycles blue/green
+     slots, and verifies ConnectRPC `ResolveSlice` + external HTTPS health probes
+     with automatic nginx rollback on failure.
   3. `rollback-server-vm` re-points `/opt/gitslice/current` to a previous
      release SHA and restarts `gitslice-server` (migrations stay forward-only
      and expand-and-contract).
@@ -99,7 +103,8 @@ Production deployments, manual operational runbooks (`//gitslice/ops/.gitslice/w
     `deploy-dispatcher`, `deploy-dispatcher-images`, `deploy-doorbell`,
     `deploy-edge-cache`, `sync-edge-cache-secret`, and `cloudflare-selftest` run
     on `runs_on: { self_hosted: [prod-vm], host_exec: true }` with
-    `CLOUDFLARE_API_TOKEN` and per-worker concurrency groups so unrelated
+    `CLOUDFLARE_API_TOKEN`, shared persistent deploy cache + `.prune.lock`
+    coordination, and per-worker concurrency groups so unrelated
     deploys never block each other. Post-deploy smoke probes verify Worker
     health/rollout convergence and VM activation verifies ConnectRPC
     `ResolveSlice` + external HTTPS health with automatic nginx rollback on
@@ -150,8 +155,9 @@ historical pre-`v0.4.47` releases):
 1. **Tag natively:** `auto-release-cli` (or `gs tag create vX.Y.Z --slice gitslice/cli -m "..."`) creates a `vX.Y.Z` tag on `gitslice/cli`.
 2. **Automated build (`src/release`):**
    - `tag.created` (or a manual run with `tag=vX.Y.Z`) triggers `release` in
-     `.gitslice/config.yaml` on `runs_on: [prod-vm]`
-     (`concurrency_group: releases`).
+     `.gitslice/workflows/release.yaml` on `runs_on: { self_hosted: [prod-vm], host_exec: true }`
+     (`concurrency: { group: releases }`, using the shared persistent deploy cache
+     and `.prune.lock` flock).
    - Cross-compiles all 6 OS/arch targets from `./cli` (`./cmd/gs`), smoke-tests
      `gs_linux_amd64`, fetches `install.sh`, computes `checksums.txt`, creates
      or reuses the release on `gitslice/cli` via `ReleaseService/CreateRelease`,
@@ -190,7 +196,7 @@ PRs there.
   `GITSLICE_IMPORT_ENABLED=false`) sharing one concurrency group with
   `mirror-import.yml` to prevent echo loops.
 - **Draft CI gate:** Mirrored draft branches (`gitslice/cs-*`) run
-  `.github/workflows/ci.yml` and report back through the `github-ci` automation;
+  `.github/workflows/ci.yml` and report back through the `github-ci` workflow;
   `.github/workflows/flaky-test-check.yml` runs daily `-race -shuffle=on` stress
   checks across all Go modules.
 

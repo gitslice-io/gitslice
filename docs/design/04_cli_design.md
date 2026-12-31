@@ -107,7 +107,7 @@ gs tag ...             # create, list (immutable slice tags)
 gs issue ...           # list, view, claim, release (slice issues and atomic agent lease claims)
 gs runner ...          # start [--account --label|--events-only|--once|--allow-host-exec|--agent-harness|--agent-sandbox|--agent-runtime|--agent-proxy], status, stats, expose (cross-account), unexpose, stop, restart, rename, label, doctor, install [--account --label|--events-only], uninstall
 gs agent ...           # enroll (primary account-owned agent onboarding), create (compatibility)
-gs policy ...          # [folder] inspect resolved .gitslice/config.yaml rules
+gs policy ...          # [folder] [--ref <ref>] inspect resolved owners, checks, merge policy, file schemas, and secrets
 gs secret ...          # ls/list, create, update, rm/delete/remove, env
 gs workflow ...        # aliases: wf, workflows; ls/list, runs, show, logs, watch, run, rerun, cancel, inspect, validate/lint, grant-slice, revoke-slice, slice-grants
 gs validate ...        # validate version: 2 .gitslice/config.yaml, .gitslice/workflows/*.yaml, .gitslice/slices/*.yaml, and standalone kind: template files
@@ -118,7 +118,7 @@ gs mcp                 # stdio Model Context Protocol server
 
 ```text
 gs context             # alias: ctx
-gs config ...          # alias: cfg; list, get, set (server_addr, attach_conversation, conversation_mode, local_ci_cpus, local_ci_memory)
+gs config ...          # alias: cfg; list, get, set (server_addr, attach_conversation, conversation_mode, local_ci, local_ci_cpus, local_ci_memory; explicit falsy GITSLICE_LOCAL_CI=0/false/no/off overrides config local_ci=true while --local-ci/--no-local-ci flags win)
 gs alias ...           # list, set, delete/remove/rm
 gs rpc ...             # list, call (unary and server-streaming NDJSON)
 gs browse [target]     # open or print validated web UI links

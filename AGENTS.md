@@ -43,6 +43,7 @@ Canonical skills live in `.agents/skills/` and are symlinked into `.claude/skill
 - `.agents/skills/sql-migration/SKILL.md` — adding dual PostgreSQL + MySQL/TiDB migrations (`0080+`).
 - `.agents/skills/doc-and-skill-sync/SKILL.md` — updating CLI reference, web docs, TOC, `SKILL.md`, and blog posts.
 - `.agents/skills/selfhost-e2e/SKILL.md` — running Docker Compose + Caddy + Playwright self-hosted E2E.
+- `.agents/skills/verify-gitslice/SKILL.md` — cold-start end-to-end user-journey verification runbook (`docs/verification/`).
 
 ## Source Of Truth
 
