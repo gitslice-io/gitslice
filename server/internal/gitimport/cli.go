@@ -372,41 +372,13 @@ func Run(ctx context.Context, dir, allowProtocol string, args ...string) error {
 	return runGit(ctx, dir, allowProtocol, "", args...)
 }
 
-// runGit executes git with GIT_ALLOW_PROTOCOL pinned to allowProtocol and an
-// optional loopback HTTP proxy configured via GIT_CONFIG_* environment
-// variables (so proxy credentials never appear in argv or error messages).
+// runGit executes git with GIT_ALLOW_PROTOCOL pinned to allowProtocol, ambient
+// Git credentials and global/system configs isolated, and an optional loopback
+// HTTP proxy configured via GIT_CONFIG_* environment variables (so proxy
+// credentials never appear in argv or error messages).
 func runGit(ctx context.Context, dir, allowProtocol, proxyURL string, args ...string) error {
 	cmd := exec.CommandContext(ctx, "git", args...)
-	env := make([]string, 0, len(os.Environ())+6)
-	for _, kv := range os.Environ() {
-		switch {
-		case strings.HasPrefix(kv, "GIT_ALLOW_PROTOCOL="):
-			continue
-		case proxyURL != "" && (strings.HasPrefix(kv, "GIT_CONFIG_COUNT=") ||
-			strings.HasPrefix(kv, "GIT_CONFIG_KEY_") ||
-			strings.HasPrefix(kv, "GIT_CONFIG_VALUE_") ||
-			strings.HasPrefix(kv, "NO_PROXY=") ||
-			strings.HasPrefix(kv, "no_proxy=") ||
-			strings.HasPrefix(kv, "HTTP_PROXY=") ||
-			strings.HasPrefix(kv, "http_proxy=") ||
-			strings.HasPrefix(kv, "HTTPS_PROXY=") ||
-			strings.HasPrefix(kv, "https_proxy=") ||
-			strings.HasPrefix(kv, "ALL_PROXY=") ||
-			strings.HasPrefix(kv, "all_proxy=")):
-			continue
-		default:
-			env = append(env, kv)
-		}
-	}
-	env = append(env, "GIT_ALLOW_PROTOCOL="+allowProtocol)
-	if proxyURL != "" {
-		env = append(env,
-			"GIT_CONFIG_COUNT=1",
-			"GIT_CONFIG_KEY_0=http.proxy",
-			"GIT_CONFIG_VALUE_0="+proxyURL,
-		)
-	}
-	cmd.Env = env
+	cmd.Env = sanitizedGitEnv(os.Environ(), allowProtocol, proxyURL)
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -420,4 +392,63 @@ func runGit(ctx context.Context, dir, allowProtocol, proxyURL string, args ...st
 		return fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
 	}
 	return nil
+}
+
+// sanitizedGitEnv returns a subprocess environment for user-triggered git
+// clone/fetch operations with ambient Git configs, credential helpers, askpass
+// hooks, and SSH transports stripped so server-side imports can never reuse
+// host/container credentials.
+func sanitizedGitEnv(base []string, allowProtocol, proxyURL string) []string {
+	env := make([]string, 0, len(base)+12)
+	for _, kv := range base {
+		switch {
+		case strings.HasPrefix(kv, "GIT_ALLOW_PROTOCOL="),
+			strings.HasPrefix(kv, "GIT_TERMINAL_PROMPT="),
+			strings.HasPrefix(kv, "GIT_ASKPASS="),
+			strings.HasPrefix(kv, "SSH_ASKPASS="),
+			strings.HasPrefix(kv, "GIT_SSH="),
+			strings.HasPrefix(kv, "GIT_SSH_COMMAND="),
+			strings.HasPrefix(kv, "GIT_CONFIG_NOSYSTEM="),
+			strings.HasPrefix(kv, "GIT_CONFIG_GLOBAL="),
+			strings.HasPrefix(kv, "GIT_CONFIG_SYSTEM="),
+			strings.HasPrefix(kv, "GIT_CONFIG_PARAMETERS="),
+			strings.HasPrefix(kv, "GIT_CONFIG_COUNT="),
+			strings.HasPrefix(kv, "GIT_CONFIG_KEY_"),
+			strings.HasPrefix(kv, "GIT_CONFIG_VALUE_"),
+			strings.HasPrefix(kv, "GIT_CREDENTIAL_"):
+			continue
+		case proxyURL != "" && (strings.HasPrefix(kv, "NO_PROXY=") ||
+			strings.HasPrefix(kv, "no_proxy=") ||
+			strings.HasPrefix(kv, "HTTP_PROXY=") ||
+			strings.HasPrefix(kv, "http_proxy=") ||
+			strings.HasPrefix(kv, "HTTPS_PROXY=") ||
+			strings.HasPrefix(kv, "https_proxy=") ||
+			strings.HasPrefix(kv, "ALL_PROXY=") ||
+			strings.HasPrefix(kv, "all_proxy=")):
+			continue
+		default:
+			env = append(env, kv)
+		}
+	}
+	config := [][2]string{
+		{"credential.helper", ""},
+	}
+	if proxyURL != "" {
+		config = append(config, [2]string{"http.proxy", proxyURL})
+	}
+	env = append(env,
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ASKPASS=",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_ALLOW_PROTOCOL="+allowProtocol,
+		fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(config)),
+	)
+	for i, kv := range config {
+		env = append(env,
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, kv[0]),
+			fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, kv[1]),
+		)
+	}
+	return env
 }
