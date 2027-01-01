@@ -55,7 +55,7 @@ func (s *ChangesetService) CreateReviewThread(ctx context.Context, req *corev1.C
 	if err := s.resolveReviewThreadUsers(ctx, th); err != nil {
 		return nil, grpcError(err)
 	}
-	notifyChangesetCommented(ctx, s.Auth, s.Notifications, cs, subjectID, th.GetPath(), req.GetBody(), th.GetId())
+	notifyChangesetCommented(ctx, s.Auth, s.Notifications, cs, subjectID, th.GetPath(), th.GetId(), req.GetBody(), th.GetId())
 	return th, nil
 }
 
@@ -106,7 +106,7 @@ func (s *ChangesetService) ReplyReviewThread(ctx context.Context, req *corev1.Re
 			break
 		}
 	}
-	notifyChangesetCommentedRecipients(ctx, s.Auth, s.Notifications, cs, subjectID, threadRecipients, threadPath, req.GetBody(), comment.GetId())
+	notifyChangesetCommentedRecipients(ctx, s.Auth, s.Notifications, cs, subjectID, threadRecipients, threadPath, req.GetThreadId(), req.GetBody(), comment.GetId())
 	return comment, nil
 }
 
@@ -190,7 +190,7 @@ func (s *ChangesetService) SubmitChangesetReview(ctx context.Context, req *corev
 	case "changes_requested":
 		notifyChangesetChangesRequested(ctx, s.Auth, s.Notifications, cs, subjectID, req.GetBody())
 	case "commented":
-		notifyChangesetCommented(ctx, s.Auth, s.Notifications, cs, subjectID, "", req.GetBody(), rev.GetId())
+		notifyChangesetCommented(ctx, s.Auth, s.Notifications, cs, subjectID, "", "", req.GetBody(), rev.GetId())
 	}
 	return rev, nil
 }

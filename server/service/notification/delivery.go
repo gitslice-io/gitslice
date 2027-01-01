@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -99,6 +100,27 @@ func ChangesetHref(cs *corev1.Changeset) string {
 		return ""
 	}
 	return "/cs/" + model.ShortChangesetID(cs.GetId())
+}
+
+// ChangesetCommentHref returns a deep link to a changeset review thread or the
+// discussion tab. Inline comments link to `?file=<path>&thread=<threadID>`;
+// general comments link to `?tab=discussion` (plus `&thread=<threadID>` when
+// attached to a review thread).
+func ChangesetCommentHref(cs *corev1.Changeset, commentPath, threadID string) string {
+	base := ChangesetHref(cs)
+	if base == "" {
+		return ""
+	}
+	q := url.Values{}
+	if path := strings.TrimSpace(commentPath); path != "" {
+		q.Set("file", path)
+	} else {
+		q.Set("tab", "discussion")
+	}
+	if tid := strings.TrimSpace(threadID); tid != "" {
+		q.Set("thread", tid)
+	}
+	return base + "?" + q.Encode()
 }
 
 // ActorDisplayName resolves the actor's username with a fallback to the subject's
@@ -199,14 +221,14 @@ func NotifyChangesetChangesRequested(ctx context.Context, auth svckit.RoleAndSub
 }
 
 // NotifyChangesetCommented notifies the changeset author (and controller) when a review comment is added.
-func NotifyChangesetCommented(ctx context.Context, auth svckit.RoleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, commenterSubjectID, commentPath, commentBody, commentID string) {
-	NotifyChangesetCommentedRecipients(ctx, auth, store, cs, commenterSubjectID, nil, commentPath, commentBody, commentID)
+func NotifyChangesetCommented(ctx context.Context, auth svckit.RoleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, commenterSubjectID, commentPath, threadID, commentBody, commentID string) {
+	NotifyChangesetCommentedRecipients(ctx, auth, store, cs, commenterSubjectID, nil, commentPath, threadID, commentBody, commentID)
 }
 
 // NotifyChangesetCommentedRecipients notifies the changeset author, any extra
 // thread participants (creator and prior commenters), and their controllers
 // when a review comment or thread reply is added, excluding commenterSubjectID.
-func NotifyChangesetCommentedRecipients(ctx context.Context, auth svckit.RoleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, commenterSubjectID string, extraRecipients []string, commentPath, commentBody, commentID string) {
+func NotifyChangesetCommentedRecipients(ctx context.Context, auth svckit.RoleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, commenterSubjectID string, extraRecipients []string, commentPath, threadID, commentBody, commentID string) {
 	if store == nil || cs == nil {
 		return
 	}
@@ -232,7 +254,7 @@ func NotifyChangesetCommentedRecipients(ctx context.Context, auth svckit.RoleAnd
 		ActorSubjectID: commenterSubjectID,
 		Title:          title,
 		Body:           body,
-		Href:           ChangesetHref(cs),
+		Href:           ChangesetCommentHref(cs, commentPath, threadID),
 		ChangesetID:    cs.GetId(),
 		PatchsetID:     cs.GetCurrentPatchsetId(),
 		Account:        cs.GetAuthoringSlice().GetAccount(),

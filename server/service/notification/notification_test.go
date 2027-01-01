@@ -192,10 +192,26 @@ func TestDeliveryHelpersAndTruncation(t *testing.T) {
 		t.Fatalf("ChangesetHref = %q, want /cs/...", got)
 	}
 
+	if got := ChangesetCommentHref(cs, "/acme/docs/README.md", "thr_42"); got != "/cs/abcdef1234?file=%2Facme%2Fdocs%2FREADME.md&thread=thr_42" {
+		t.Fatalf("ChangesetCommentHref(inline) = %q", got)
+	}
+	if got := ChangesetCommentHref(cs, "/acme/docs/README.md", ""); got != "/cs/abcdef1234?file=%2Facme%2Fdocs%2FREADME.md" {
+		t.Fatalf("ChangesetCommentHref(inline no thread) = %q", got)
+	}
+	if got := ChangesetCommentHref(cs, "", "thr_gen"); got != "/cs/abcdef1234?tab=discussion&thread=thr_gen" {
+		t.Fatalf("ChangesetCommentHref(general thread) = %q", got)
+	}
+	if got := ChangesetCommentHref(cs, "", ""); got != "/cs/abcdef1234?tab=discussion" {
+		t.Fatalf("ChangesetCommentHref(general review) = %q", got)
+	}
+	if got := ChangesetCommentHref(nil, "/acme/docs/README.md", "thr_42"); got != "" {
+		t.Fatalf("ChangesetCommentHref(nil) = %q, want empty", got)
+	}
+
 	NotifyChangesetApproved(ctx, mem.Auth, mem.Notifications, cs, "user_rev")
 	longBody := strings.Repeat("x", 300)
 	NotifyChangesetChangesRequested(ctx, mem.Auth, mem.Notifications, cs, "user_rev", longBody)
-	NotifyChangesetCommented(ctx, mem.Auth, mem.Notifications, cs, "user_rev", "README.md", longBody, "c_1")
+	NotifyChangesetCommented(ctx, mem.Auth, mem.Notifications, cs, "user_rev", "README.md", "thr_1", longBody, "c_1")
 	NotifyPatchsetCIApproved(ctx, mem.Auth, mem.Notifications, cs, ps, "user_rev")
 	NotifyChangesetSubmitted(ctx, mem.Auth, mem.Notifications, cs, "user_rev")
 
@@ -212,8 +228,13 @@ func TestDeliveryHelpersAndTruncation(t *testing.T) {
 				t.Fatalf("expected truncated body for %s, got len=%d body=%q", n.Kind, len(n.Body), n.Body)
 			}
 		}
-		if n.Kind == storage.NotificationKindChangesetCommented && !strings.Contains(n.Title, "(README.md)") {
-			t.Fatalf("expected path in comment title, got %q", n.Title)
+		if n.Kind == storage.NotificationKindChangesetCommented {
+			if !strings.Contains(n.Title, "(README.md)") {
+				t.Fatalf("expected path in comment title, got %q", n.Title)
+			}
+			if want := "/cs/abcdef1234?file=README.md&thread=thr_1"; n.Href != want {
+				t.Fatalf("comment notification Href = %q, want %q", n.Href, want)
+			}
 		}
 		if n.Kind == storage.NotificationKindChangesetCIApproved && !strings.Contains(n.Body, "Patchset 2") {
 			t.Fatalf("expected patchset number in CI approved body, got %q", n.Body)

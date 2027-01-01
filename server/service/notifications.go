@@ -22,12 +22,12 @@ func notifyChangesetChangesRequested(ctx context.Context, auth roleAndSubjectSto
 	notification.NotifyChangesetChangesRequested(ctx, auth, store, cs, reviewerSubjectID, reviewBody)
 }
 
-func notifyChangesetCommented(ctx context.Context, auth roleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, commenterSubjectID, commentPath, commentBody, commentID string) {
-	notification.NotifyChangesetCommented(ctx, auth, store, cs, commenterSubjectID, commentPath, commentBody, commentID)
+func notifyChangesetCommented(ctx context.Context, auth roleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, commenterSubjectID, commentPath, threadID, commentBody, commentID string) {
+	notification.NotifyChangesetCommented(ctx, auth, store, cs, commenterSubjectID, commentPath, threadID, commentBody, commentID)
 }
 
-func notifyChangesetCommentedRecipients(ctx context.Context, auth roleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, commenterSubjectID string, extraRecipients []string, commentPath, commentBody, commentID string) {
-	notification.NotifyChangesetCommentedRecipients(ctx, auth, store, cs, commenterSubjectID, extraRecipients, commentPath, commentBody, commentID)
+func notifyChangesetCommentedRecipients(ctx context.Context, auth roleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, commenterSubjectID string, extraRecipients []string, commentPath, threadID, commentBody, commentID string) {
+	notification.NotifyChangesetCommentedRecipients(ctx, auth, store, cs, commenterSubjectID, extraRecipients, commentPath, threadID, commentBody, commentID)
 }
 
 func notifyPatchsetCIApproved(ctx context.Context, auth roleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, patchset *corev1.Patchset, approverSubjectID string) {
