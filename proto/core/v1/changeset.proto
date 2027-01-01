@@ -125,6 +125,10 @@ message Changeset {
   int32 changes_requested_count = 38;
   // Issues linked to this changeset via "#N" or "Fixes #N" references.
   repeated ChangesetLinkedIssue linked_issues = 39;
+  // Total number of review threads (open and resolved) on this changeset.
+  int32 review_thread_count = 40;
+  // Total number of formal reviews submitted on this changeset.
+  int32 review_count = 41;
 }
 
 message ChangesetLinkedIssue {

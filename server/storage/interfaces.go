@@ -137,7 +137,9 @@ type ChangesetPatchsetRef struct {
 }
 
 type ChangesetReviewCounts struct {
+	TotalThreads      int32
 	UnresolvedThreads int32
+	TotalReviews      int32
 	ChangesRequested  int32
 }
 

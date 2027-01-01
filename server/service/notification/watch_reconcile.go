@@ -79,7 +79,9 @@ type changesetFingerprint struct {
 	approvalSubjects      string
 	submitBlockedReason   string
 	externalPR            string
+	reviewThreadCount     int32
 	unresolvedThreadCount int32
+	reviewCount           int32
 	changesRequestedCount int32
 	title                 string
 	description           string
@@ -110,7 +112,9 @@ func fingerprintChangeset(cs *corev1.Changeset) changesetFingerprint {
 		approvalSubjects:      approvalSubjects,
 		submitBlockedReason:   cs.GetSubmitBlockedReason(),
 		externalPR:            extPR,
+		reviewThreadCount:     cs.GetReviewThreadCount(),
 		unresolvedThreadCount: cs.GetUnresolvedThreadCount(),
+		reviewCount:           cs.GetReviewCount(),
 		changesRequestedCount: cs.GetChangesRequestedCount(),
 		title:                 cs.GetTitle(),
 		description:           cs.GetDescription(),

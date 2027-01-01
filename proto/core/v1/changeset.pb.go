@@ -73,7 +73,11 @@ type Changeset struct {
 	// patchset requested changes.
 	ChangesRequestedCount int32 `protobuf:"varint,38,opt,name=changes_requested_count,json=changesRequestedCount,proto3" json:"changes_requested_count,omitempty"`
 	// Issues linked to this changeset via "#N" or "Fixes #N" references.
-	LinkedIssues  []*ChangesetLinkedIssue `protobuf:"bytes,39,rep,name=linked_issues,json=linkedIssues,proto3" json:"linked_issues,omitempty"`
+	LinkedIssues []*ChangesetLinkedIssue `protobuf:"bytes,39,rep,name=linked_issues,json=linkedIssues,proto3" json:"linked_issues,omitempty"`
+	// Total number of review threads (open and resolved) on this changeset.
+	ReviewThreadCount int32 `protobuf:"varint,40,opt,name=review_thread_count,json=reviewThreadCount,proto3" json:"review_thread_count,omitempty"`
+	// Total number of formal reviews submitted on this changeset.
+	ReviewCount   int32 `protobuf:"varint,41,opt,name=review_count,json=reviewCount,proto3" json:"review_count,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -379,6 +383,20 @@ func (x *Changeset) GetLinkedIssues() []*ChangesetLinkedIssue {
 		return x.LinkedIssues
 	}
 	return nil
+}
+
+func (x *Changeset) GetReviewThreadCount() int32 {
+	if x != nil {
+		return x.ReviewThreadCount
+	}
+	return 0
+}
+
+func (x *Changeset) GetReviewCount() int32 {
+	if x != nil {
+		return x.ReviewCount
+	}
+	return 0
 }
 
 type ChangesetLinkedIssue struct {
@@ -6687,7 +6705,7 @@ var File_proto_core_v1_changeset_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\n" +
-	"\x1dproto/core/v1/changeset.proto\x12\x10gitslice.core.v1\x1a\x1aproto/core/v1/common.proto\"\xc0\x0e\n" +
+	"\x1dproto/core/v1/changeset.proto\x12\x10gitslice.core.v1\x1a\x1aproto/core/v1/common.proto\"\x93\x0f\n" +
 	"\tChangeset\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12C\n" +
 	"\x0fauthoring_slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x0eauthoringSlice\x12\x16\n" +
@@ -6734,7 +6752,9 @@ const file_proto_core_v1_changeset_proto_rawDesc = "" +
 	"\rcheck_summary\x18$ \x01(\v2'.gitslice.core.v1.ChangesetCheckSummaryR\fcheckSummary\x126\n" +
 	"\x17unresolved_thread_count\x18% \x01(\x05R\x15unresolvedThreadCount\x126\n" +
 	"\x17changes_requested_count\x18& \x01(\x05R\x15changesRequestedCount\x12K\n" +
-	"\rlinked_issues\x18' \x03(\v2&.gitslice.core.v1.ChangesetLinkedIssueR\flinkedIssues\"\xc5\x01\n" +
+	"\rlinked_issues\x18' \x03(\v2&.gitslice.core.v1.ChangesetLinkedIssueR\flinkedIssues\x12.\n" +
+	"\x13review_thread_count\x18( \x01(\x05R\x11reviewThreadCount\x12!\n" +
+	"\freview_count\x18) \x01(\x05R\vreviewCount\"\xc5\x01\n" +
 	"\x14ChangesetLinkedIssue\x12\x19\n" +
 	"\bissue_id\x18\x01 \x01(\tR\aissueId\x120\n" +
 	"\x05slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x16\n" +

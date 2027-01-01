@@ -137,15 +137,17 @@ func TestChangesetReviewThreadsAndVerdicts(t *testing.T) {
 		t.Fatalf("expected 1 changeset, got %d", len(listed.Changesets))
 	}
 	summary := listed.Changesets[0]
-	if summary.GetUnresolvedThreadCount() != 1 || summary.GetChangesRequestedCount() != 1 {
-		t.Fatalf("expected unresolved=1 changes_requested=1, got unresolved=%d cr=%d",
-			summary.GetUnresolvedThreadCount(), summary.GetChangesRequestedCount())
+	if summary.GetUnresolvedThreadCount() != 1 || summary.GetChangesRequestedCount() != 1 ||
+		summary.GetReviewThreadCount() != 1 || summary.GetReviewCount() != 2 {
+		t.Fatalf("expected unresolved=1 cr=1 threads=1 reviews=2, got unresolved=%d cr=%d threads=%d reviews=%d",
+			summary.GetUnresolvedThreadCount(), summary.GetChangesRequestedCount(),
+			summary.GetReviewThreadCount(), summary.GetReviewCount())
 	}
 	if summary.GetApprovalStatus().GetSatisfied() {
 		t.Fatalf("expected approval to be revoked after changes_requested")
 	}
 
-	// 3. Resolve the thread and approve again.
+	// 3. Resolve the thread, add a commented review, and approve again.
 	resolved, err := handlers.Changeset.SetReviewThreadStatus(bob, &corev1.SetReviewThreadStatusRequest{
 		ChangesetId: cs.Id,
 		ThreadId:    inline.Id,
@@ -156,6 +158,14 @@ func TestChangesetReviewThreadsAndVerdicts(t *testing.T) {
 	}
 	if resolved.GetStatus() != "resolved" || resolved.GetResolvedByUsername() != "bobby" {
 		t.Fatalf("unexpected resolved thread: %+v", resolved)
+	}
+
+	if _, err := handlers.Changeset.SubmitChangesetReview(carol, &corev1.SubmitChangesetReviewRequest{
+		ChangesetId: cs.Id,
+		Verdict:     "commented",
+		Body:        "Checked the formatting too",
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	if _, err := handlers.Changeset.SubmitChangesetReview(alice, &corev1.SubmitChangesetReviewRequest{
@@ -170,16 +180,19 @@ func TestChangesetReviewThreadsAndVerdicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.GetUnresolvedThreadCount() != 0 || after.GetChangesRequestedCount() != 0 || !after.GetApprovalStatus().GetSatisfied() {
-		t.Fatalf("expected unresolved=0 cr=0 approved=true, got unresolved=%d cr=%d approval=%+v",
-			after.GetUnresolvedThreadCount(), after.GetChangesRequestedCount(), after.GetApprovalStatus())
+	if after.GetUnresolvedThreadCount() != 0 || after.GetChangesRequestedCount() != 0 ||
+		after.GetReviewThreadCount() != 1 || after.GetReviewCount() != 4 ||
+		!after.GetApprovalStatus().GetSatisfied() {
+		t.Fatalf("expected unresolved=0 cr=0 threads=1 reviews=4 approved=true, got unresolved=%d cr=%d threads=%d reviews=%d approval=%+v",
+			after.GetUnresolvedThreadCount(), after.GetChangesRequestedCount(),
+			after.GetReviewThreadCount(), after.GetReviewCount(), after.GetApprovalStatus())
 	}
 
 	reviews, err := handlers.Changeset.ListChangesetReviews(carol, &corev1.ListChangesetReviewsRequest{ChangesetId: cs.Id})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reviews.GetReviews()) != 3 || reviews.GetReviews()[1].GetVerdict() != "changes_requested" {
+	if len(reviews.GetReviews()) != 4 || reviews.GetReviews()[1].GetVerdict() != "changes_requested" {
 		t.Fatalf("unexpected reviews history: %+v", reviews.GetReviews())
 	}
 

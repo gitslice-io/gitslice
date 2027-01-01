@@ -308,12 +308,14 @@ func (s *ChangesetStore) ReviewSummaryCountsByChangesets(_ context.Context, refs
 		}
 		var counts storage.ChangesetReviewCounts
 		for _, th := range s.b.reviewThreads[csID] {
+			counts.TotalThreads++
 			if th.Status == "open" {
 				counts.UnresolvedThreads++
 			}
 		}
 		latest := map[string]string{}
 		for _, rev := range s.b.changesetReviews[csID] {
+			counts.TotalReviews++
 			if ref.PatchsetID != "" && rev.PatchsetId != ref.PatchsetID {
 				continue
 			}
@@ -326,7 +328,7 @@ func (s *ChangesetStore) ReviewSummaryCountsByChangesets(_ context.Context, refs
 				counts.ChangesRequested++
 			}
 		}
-		if counts.UnresolvedThreads > 0 || counts.ChangesRequested > 0 {
+		if counts.TotalThreads > 0 || counts.UnresolvedThreads > 0 || counts.TotalReviews > 0 || counts.ChangesRequested > 0 {
 			out[csID] = counts
 		}
 	}

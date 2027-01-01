@@ -255,7 +255,9 @@ func applyReviewSummaries(changesets []*corev1.Changeset, counts map[string]stor
 			continue
 		}
 		if c, ok := counts[cs.GetId()]; ok {
+			cs.ReviewThreadCount = c.TotalThreads
 			cs.UnresolvedThreadCount = c.UnresolvedThreads
+			cs.ReviewCount = c.TotalReviews
 			cs.ChangesRequestedCount = c.ChangesRequested
 		}
 	}

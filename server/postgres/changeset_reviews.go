@@ -530,13 +530,13 @@ func (s *ChangesetStore) ReviewSummaryCountsByChangesets(ctx context.Context, re
 
 	db := s.readDB()
 
-	// 1. Batched count of open review threads per changeset.
+	// 1. Batched count of total and open review threads per changeset.
 	if err := sqldb.ChunkSlice(csIDs, 500, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
 		rows, err := db.QueryContext(ctx, `
-			select changeset_id, count(*)
+			select changeset_id, count(*), coalesce(sum(case when status = 'open' then 1 else 0 end), 0)
 			from changeset_review_threads
-			where changeset_id in (`+inSQL+`) and status = 'open'
+			where changeset_id in (`+inSQL+`)
 			group by changeset_id
 		`, args...)
 		if err != nil {
@@ -545,12 +545,13 @@ func (s *ChangesetStore) ReviewSummaryCountsByChangesets(ctx context.Context, re
 		defer rows.Close()
 		for rows.Next() {
 			var csID string
-			var cnt int32
-			if err := rows.Scan(&csID, &cnt); err != nil {
+			var totalCnt, openCnt int32
+			if err := rows.Scan(&csID, &totalCnt, &openCnt); err != nil {
 				return err
 			}
 			cur := out[csID]
-			cur.UnresolvedThreads = cnt
+			cur.TotalThreads = totalCnt
+			cur.UnresolvedThreads = openCnt
 			out[csID] = cur
 		}
 		return rows.Err()
@@ -558,13 +559,13 @@ func (s *ChangesetStore) ReviewSummaryCountsByChangesets(ctx context.Context, re
 		return nil, err
 	}
 
-	// 2. Batched latest review verdict per (changeset, reviewer) on current patchset.
+	// 2. Batched total reviews and latest review verdict per (changeset, reviewer) on current patchset.
 	if err := sqldb.ChunkSlice(csIDs, 500, func(chunk []string) error {
 		inSQL, args := inClauseStrings(1, chunk)
 		rows, err := db.QueryContext(ctx, `
 			select changeset_id, patchset_id, subject_id, verdict
 			from changeset_reviews
-			where changeset_id in (`+inSQL+`) and verdict in ('approved', 'changes_requested')
+			where changeset_id in (`+inSQL+`)
 			order by created_at asc, id asc
 		`, args...)
 		if err != nil {
@@ -576,6 +577,12 @@ func (s *ChangesetStore) ReviewSummaryCountsByChangesets(ctx context.Context, re
 			var csID, psID, subjectID, verdict string
 			if err := rows.Scan(&csID, &psID, &subjectID, &verdict); err != nil {
 				return err
+			}
+			cur := out[csID]
+			cur.TotalReviews++
+			out[csID] = cur
+			if verdict != "approved" && verdict != "changes_requested" {
+				continue
 			}
 			if wantPS := currentPSByCS[csID]; wantPS != "" && psID != wantPS {
 				continue
