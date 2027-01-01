@@ -232,8 +232,8 @@ chrome folded so the content appears first on screen:
   1. **Description** (`SliceDescriptionPanel.tsx` → `SetSliceDescription`)
   2. **Merge on Submit** (`SliceMergeOnSubmitPanel.tsx` → `SetSliceMergeOnSubmit`)
   3. **Slice Definition** (`SliceDefinitionSettingsPanel.tsx` → `UpdateSliceDefinition` with optimistic concurrency via `expected_definition_hash`, visibility, included paths, rename, archive/unarchive, delete/retire)
-  4. **Runner Pool** (`SliceRunnerPanel.tsx` → assign/remove CI & automation runners for the slice)
-  5. **Folder Policy & Secrets** (link to `/accounts/$account/secrets`)
+  4. **Runner Pool** (`SliceRunnerPanel.tsx` → assign/remove CI & workflow runners for the slice)
+  5. **Folder Policy & Secrets** (link to `/accounts/$account?tab=secrets`)
   6. **Git Mirror** (`SliceGitMirrorPanel.tsx` → mirror URL, token secret selector, branch, username, sync status, "Push now", pause/resume, diverged comparison + matching-tree/overwrite reconciliation, alert dismissal, and "Stop mirroring")
 - **Slice admins** (`canAdmin`, including external users or `@account/group`
   slice admins) can manage:
@@ -258,12 +258,8 @@ and provides full review workflows for signed-in users:
   the base, a distinct rebase base checkpoint (`base:<patchset_id>`) is
   inserted on the timeline so reviewers can diff between bases as well as
   between any base and any patchset.
-- **Review & Checks**: Inline and general comments, approvals (controller-aware
-  with human-approval requirements), check runs and automation logs, submit
-  requirements, base-changeset links for stacked changesets, and submit /
-  abandon / rerun actions.
-- **Polling**: Polls `GetChangeset` while status is `pending_publish` and
-  refreshes running check/automation logs.
+- **Review, Comment Deep-Links & Checks**: Inline and general comments (with SSR and client loader prefetching of `reviewThreadsQuery` and `changesetReviewsQuery` for accurate initial Discussion counts, mobile-safe inline comment prose wrapping in `UnifiedDiff`, and notification deep-links via `?file=<path>&thread=<id>`, `?tab=discussion&thread=<id>`, and `?focus=comment` that uncollapse target files/resolved threads and scroll to/highlight `#review-thread-<id>`), approvals (controller-aware with human-approval requirements), check verdicts and workflow run logs, submit requirements, base-changeset links for stacked changesets, and submit / abandon / rerun actions.
+- **Live updates**: Subscribes via `LiveEventsProvider` (`WatchEvents`) for real-time changeset, check verdict, workflow run, and review updates (degrading to 15s fallback polling only when disconnected).
 - **Mobile folding**: Below `lg`, starts with only the one-line title, status,
   review actions, and a Details toggle above the diff; Details unfolds
   breadcrumb, handle/author, description/base, patchsets, checks, and
@@ -289,7 +285,7 @@ and provides full review workflows for signed-in users:
 - **`/runners/$daemonId`** (`RunnerStatsPage`): Dedicated runner throughput,
   pass/error rate, queue and execution latency percentiles (p50/p95), time-series
   chart, and per-check breakdown backed by `RunnerService.GetRunnerStats`.
-- **`/accounts/$account/secrets`** (`AccountSecretsPage`): Account owners and
+- **`/accounts/$account?tab=secrets`** (`/accounts/$account/secrets` redirects here): Account owners and
   admins create, rotate, and delete folder-scoped secrets
   (`AccountSecretsPanel.tsx`, `SecretForm.tsx`). Values are write-only and
   never returned to the browser.

@@ -134,7 +134,7 @@ opencode rules:
     them on every patchset.
   - Title changesets like commit subjects (`area: summary`).
   - Deploys build from Gitslice `main` itself (see the deployment runbooks in
-    `.gitslice/config.yaml`).
+    `.gitslice/workflows/*.yaml`).
 - **Verification of behavior**, not just compilation, when feasible.
 
 ## Don't

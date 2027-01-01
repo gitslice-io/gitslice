@@ -264,6 +264,9 @@ combined with live actionable items and push event streaming
   `seq:<N>` `since_cursor` catch-up via `domain_events`, explicit `"resync"`
   recovery, and 20-second keepalive heartbeats)
 - Persisted notification kinds: `changeset.approved`, `changeset.ci_approved`,
+  `changeset.changes_requested`, `changeset.commented` (deep-linking inline
+  comments/replies to `?file=<path>&thread=<threadID>` and general comments to
+  `?tab=discussion[&thread=<threadID>]`),
   `changeset.submitted`, `changeset.ci_approval_needed`, plus deduplicated
   operational workflow alerts (`workflow.run.failed`,
   `workflow.run.succeeded`, `workflow.run.recovered` linking to
@@ -293,7 +296,10 @@ slice-binding grants, and `version: 2` `.gitslice/config.yaml` /
   immutable slice-binding provenance (`target_slice_id`, `target_slice_handle`,
   `target_slice_version`, `checkout_prefixes`, `checkout_scope_hash`,
   `pinned_commit_id`). Read/log/artifact/cancel/rerun authorization flows
-  through uniform 4-tier run access checks.
+  through uniform 4-tier run access checks; `TriggerWorkflow` enforces
+  `EnsureFolderAccess`, `require_human`, `ManualRoles`, and `AuthorizeChangeset`
+  (plus same-account validation on `changeset_id`) before evaluating
+  `idempotency_key`.
 
 ### 3.14 `WorkflowRunService` (`proto/core/v1/workflow.proto`)
 Capability-token-authenticated callbacks used by `//gitslice/workers/workflow-dispatch/`

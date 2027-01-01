@@ -6,7 +6,7 @@ Coding agents, CLI workflows, and web UI views depend on timely server-side stat
 
 - Pre-merge CI checks, land queue transitions, and workflow runs on a draft changeset (`gs submit`, `gs land --wait`, `gs workflow watch` / `gs wf watch`).
 - Post-merge workflows and deploys triggered by `push` after a changeset lands.
-- Review threads, human approvals, and persisted inbox notifications (`changeset.approved`, `changeset.ci_approved`, `changeset.submitted`, `changeset.ci_approval_needed`), including read-state updates across tabs (`notification.updated`).
+- Review threads, human approvals, and persisted inbox notifications (`changeset.approved`, `changeset.ci_approved`, `changeset.changes_requested`, `changeset.commented` deep-linking to `?file=<path>&thread=<threadID>` or `?tab=discussion[&thread=<threadID>]`, `changeset.submitted`, `changeset.ci_approval_needed`), including read-state updates across tabs (`notification.updated`).
 - Slice-level activity (changesets, reviews, issues, releases, Git mirrors) and runner lifecycle/metadata updates.
 - Live workflow run logs (`gs workflow logs --follow` and web `RunLogViewer`) where silent build phases exceed Cloudflare's 100-second origin idle timeout and fail with HTTP 524.
 
@@ -86,7 +86,7 @@ Polling unary RPCs wastes agent tokens, increases database load, and introduces 
 - **Event-listener-only mode (`--events-only`, runtime `"events"`):**
   - `gs runner start --events-only` / `gs runner install --events-only` runs without Docker/Podman (`DetachAfter = 0`).
   - Excluded from runner pool dispatch and Doorbell provisioning, and defensively refuses `AssignRuns` on the client (`cli/internal/runnerd/daemon_events.go`).
-- **Local Unix Socket Fan-Out (`cli/internal/runnerd/events_socket.go`):**
+- **Local Unix Socket Fan-Out (`cli/internal/runnerd/events_{socket,subscriber,relay,socket_server}.go`):**
   - On Unix, `gs runner start` binds `~/.gitslice/runner-events.sock` (mode `0600` in a `0700` `~/.gitslice` directory; overridable via `--events-socket` / `GITSLICE_RUNNER_EVENTS_SOCK`, or `"none"`/`"off"`/`"false"`/`"0"` to disable; disabled on Windows).
   - Uses a single `*bufio.Reader` with `readBoundedLine` (64 KiB handshake cap, 4 MiB event frame cap) so buffered bytes after newlines are never lost between handshake and event streaming.
   - Verifies normalized `ServerAddr` and constant-time `TokenFingerprint` (SHA-256 prefix) before attaching. If a runner is detached in standby, dialing wakes it via `WakeStandby` (up to `eventsSocketWakeWait = 2s`).
