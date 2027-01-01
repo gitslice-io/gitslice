@@ -829,20 +829,6 @@ func (s *WorkflowService) TriggerWorkflow(ctx context.Context, req *corev1.Trigg
 		return nil, status.Error(codes.InvalidArgument, "account and workflow_id are required")
 	}
 
-	// Check 24h idempotency deduplication first (M5).
-	idemKey := strings.TrimSpace(req.GetIdempotencyKey())
-	if idemKey != "" && !req.GetDryRun() {
-		if existingRunID, found, err := s.Workflows.GetIdempotencyKey(ctx, account, "trigger:"+workflowID, idemKey); err == nil && found && existingRunID != "" {
-			if existing, gerr := s.Workflows.GetRun(ctx, existingRunID); gerr == nil {
-				access, _ := s.runAuthorizer().AuthorizeWorkflowRun(ctx, subjectID, existing)
-				return &corev1.TriggerWorkflowResponse{
-					Run:          s.enrichRunProto(ctx, existing, access),
-					Deduplicated: true,
-				}, nil
-			}
-		}
-	}
-
 	def, err := s.Workflows.GetWorkflowDefinition(ctx, account, workflowID)
 	if err != nil {
 		return nil, grpcError(err)
@@ -894,6 +880,35 @@ func (s *WorkflowService) TriggerWorkflow(ctx context.Context, req *corev1.Trigg
 		}
 	}
 
+	// Authorize optional changeset_id and ensure it belongs to the target account.
+	changesetID := strings.TrimSpace(req.GetChangesetId())
+	if changesetID != "" {
+		cs, cerr := s.runAuthorizer().AuthorizeChangeset(ctx, subjectID, changesetID, authz.ActionRead)
+		if cerr != nil {
+			return nil, cerr
+		}
+		if !strings.EqualFold(strings.TrimSpace(cs.GetAuthoringSlice().GetAccount()), account) {
+			return nil, status.Errorf(codes.InvalidArgument, "changeset %s does not belong to account %s", changesetID, account)
+		}
+	}
+
+	// Check 24h idempotency deduplication after authorization (M5).
+	idemKey := strings.TrimSpace(req.GetIdempotencyKey())
+	if idemKey != "" && !req.GetDryRun() {
+		if existingRunID, found, err := s.Workflows.GetIdempotencyKey(ctx, account, "trigger:"+workflowID, idemKey); err == nil && found && existingRunID != "" {
+			if existing, gerr := s.Workflows.GetRun(ctx, existingRunID); gerr == nil {
+				access, aerr := s.runAuthorizer().AuthorizeWorkflowRun(ctx, subjectID, existing)
+				if aerr != nil {
+					return nil, aerr
+				}
+				return &corev1.TriggerWorkflowResponse{
+					Run:          s.enrichRunProto(ctx, existing, access),
+					Deduplicated: true,
+				}, nil
+			}
+		}
+	}
+
 	// Validate typed inputs.
 	resolvedInputs, err := validateManualInputs(wf.Inputs, req.GetInputs())
 	if err != nil {
@@ -935,7 +950,7 @@ func (s *WorkflowService) TriggerWorkflow(ctx context.Context, req *corev1.Trigg
 		RootEventID:    evID,
 		TrustLevel:     "trusted",
 		ActorSubjectID: subjectID,
-		ChangesetID:    strings.TrimSpace(req.GetChangesetId()),
+		ChangesetID:    changesetID,
 		CommitID:       commitID,
 		TargetRef:      ref,
 		PayloadJSON:    "{}",
@@ -950,7 +965,7 @@ func (s *WorkflowService) TriggerWorkflow(ctx context.Context, req *corev1.Trigg
 	isPreview := req.GetDefinitionFromChangeset()
 	previewCS := ""
 	if isPreview {
-		previewCS = strings.TrimSpace(req.GetChangesetId())
+		previewCS = changesetID
 	}
 	run, err := s.Engine.LaunchWorkflowForEvent(ctx, wf, def, rev, ev, "", "", commitID, ref, resolvedInputs, isPreview, previewCS, "")
 	if err != nil {

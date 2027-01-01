@@ -136,6 +136,12 @@ func (a RunAuthorizer) EnsureFolderRunReadAccess(ctx context.Context, subjectID,
 	return accountErr
 }
 
+// AuthorizeChangeset loads changesetID and checks action on its authoring slice
+// (falling back to retired slices for read access so historical runs stay visible).
+func (a RunAuthorizer) AuthorizeChangeset(ctx context.Context, subjectID, changesetID string, action authz.Action) (*corev1.Changeset, error) {
+	return a.authorizeChangeset(ctx, subjectID, changesetID, action)
+}
+
 // authorizeChangeset loads changesetID and checks action on its authoring slice
 // (falling back to retired slices for read access so historical runs stay visible).
 func (a RunAuthorizer) authorizeChangeset(ctx context.Context, subjectID, changesetID string, action authz.Action) (*corev1.Changeset, error) {

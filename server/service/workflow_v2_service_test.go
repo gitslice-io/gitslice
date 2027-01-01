@@ -1221,3 +1221,113 @@ bash:
 		t.Fatalf("slice-bound ReadFile(outside prefix) code = %v, want PermissionDenied", status.Code(err))
 	}
 }
+
+func TestTriggerWorkflowEnforcesAuthBeforeIdempotencyAndValidatesChangeset(t *testing.T) {
+	mem, handlers, engine, alice := setupWorkflowV2TestEnv(t, "http://127.0.0.1:9999", "test-dispatch-secret")
+	mallory := asUser(t, handlers, "user_mallory", "mallory")
+
+	wfYAML := `version: 2
+on:
+  manual: {}
+runs_on: hosted
+bash:
+  runtime: go
+  checkout: none
+  run: echo ok
+`
+	headCommit := commitFilesToMain(t, alice, handlers, map[string]string{
+		"/acme/payment/.gitslice/workflows/deploy.yaml": wfYAML,
+	})
+	projectWorkflowsAtHead(t, alice, mem, engine, headCommit)
+
+	// 1. Alice triggers a manual workflow in private account acme with an idempotency key.
+	trig, err := handlers.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account:        "acme",
+		WorkflowId:     "payment/deploy",
+		IdempotencyKey: "idem-secret-run-1",
+	})
+	if err != nil || trig.GetRun() == nil {
+		t.Fatalf("TriggerWorkflow(alice): (%+v, %v)", trig, err)
+	}
+
+	// 2. Unauthorized caller (mallory) MUST NOT obtain the deduplicated run via idempotency_key.
+	if resp, err := handlers.Workflow.TriggerWorkflow(mallory, &corev1.TriggerWorkflowRequest{
+		Account:        "acme",
+		WorkflowId:     "payment/deploy",
+		IdempotencyKey: "idem-secret-run-1",
+	}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("TriggerWorkflow(mallory, matching idempotency_key) = (%+v, %v), want PermissionDenied", resp, err)
+	}
+
+	// 3. Create a private changeset owned by mallory in account mallory, and a valid changeset by alice in acme.
+	malloryHead, err := handlers.Repository.GetRef(mallory, &corev1.GetRefRequest{RefName: storage.DefaultTargetRef})
+	if err != nil {
+		t.Fatalf("GetRef(mallory): %v", err)
+	}
+	malloryCS, err := handlers.Changeset.CreateChangeset(mallory, &corev1.CreateChangesetRequest{
+		AuthoringSlice: &corev1.SliceRef{Account: "mallory", Slice: "home"},
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   malloryHead.GetCommitId(),
+		Title:          "mallory private draft",
+		Description:    "private",
+	})
+	if err != nil {
+		t.Fatalf("CreateChangeset(mallory): %v", err)
+	}
+	// Alice cannot attach mallory's private changeset (unauthorized) to an acme manual run.
+	if resp, err := handlers.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account:     "acme",
+		WorkflowId:  "payment/deploy",
+		ChangesetId: malloryCS.GetId(),
+	}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("TriggerWorkflow(alice, mallory private changeset) = (%+v, %v), want PermissionDenied", resp, err)
+	}
+
+	// Even when alice has read access to a cross-account public slice changeset, cross-account changeset_id MUST be rejected.
+	mem.PutSlice(&corev1.SliceRef{Account: "mallory", Slice: "pub"}, []string{"/mallory/pub"}, "public")
+	malloryPubCS, err := handlers.Changeset.CreateChangeset(mallory, &corev1.CreateChangesetRequest{
+		AuthoringSlice: &corev1.SliceRef{Account: "mallory", Slice: "pub"},
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   malloryHead.GetCommitId(),
+		Title:          "mallory public draft",
+	})
+	if err != nil {
+		t.Fatalf("CreateChangeset(mallory/pub): %v", err)
+	}
+	if resp, err := handlers.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account:     "acme",
+		WorkflowId:  "payment/deploy",
+		ChangesetId: malloryPubCS.GetId(),
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("TriggerWorkflow(alice, cross-account readable changeset) = (%+v, %v), want InvalidArgument", resp, err)
+	}
+
+	// 4. Same-account authorized changeset_id succeeds and deduplicates cleanly for alice.
+	acmeCS, err := handlers.Changeset.CreateChangeset(alice, &corev1.CreateChangesetRequest{
+		AuthoringSlice: &corev1.SliceRef{Account: "acme", Slice: "payment"},
+		TargetRef:      storage.DefaultTargetRef,
+		BaseCommitId:   headCommit,
+		Title:          "acme draft",
+	})
+	if err != nil {
+		t.Fatalf("CreateChangeset(acme): %v", err)
+	}
+	trigCS, err := handlers.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account:        "acme",
+		WorkflowId:     "payment/deploy",
+		ChangesetId:    acmeCS.GetId(),
+		IdempotencyKey: "idem-cs-run-2",
+	})
+	if err != nil || trigCS.GetRun() == nil || trigCS.GetRun().GetChangesetId() != acmeCS.GetId() {
+		t.Fatalf("TriggerWorkflow(alice, same-account changeset) = (%+v, %v)", trigCS, err)
+	}
+	trigCSDedupe, err := handlers.Workflow.TriggerWorkflow(alice, &corev1.TriggerWorkflowRequest{
+		Account:        "acme",
+		WorkflowId:     "payment/deploy",
+		ChangesetId:    acmeCS.GetId(),
+		IdempotencyKey: "idem-cs-run-2",
+	})
+	if err != nil || !trigCSDedupe.GetDeduplicated() || trigCSDedupe.GetRun().GetId() != trigCS.GetRun().GetId() {
+		t.Fatalf("TriggerWorkflow(alice, same-account dedupe) = (%+v, %v)", trigCSDedupe, err)
+	}
+}

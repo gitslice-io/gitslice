@@ -585,3 +585,85 @@ func TestSupersededRootRunRemovedFromActiveQueue(t *testing.T) {
 		t.Fatalf("ListClaimableRunnerRuns = %+v, want only %s", claimable, newRun.ID)
 	}
 }
+
+func TestRunnerHeartbeatRejectsForeignRunLeaseRenewal(t *testing.T) {
+	mem, h, alice := setupReconnectWorkflowFixture(t)
+	mallory := asUser(t, h, "user_mallory", "mallory")
+
+	// Register alice's victim runner and claim a run with a short lease TTL.
+	victimRunner, err := mem.Runners.RegisterRunner(alice, storage.RunnerInput{
+		SubjectID: "user_alice",
+		Account:   "alice",
+		Name:      "alice-runner",
+		Runtime:   workflowRunnerRuntime,
+		Version:   "0.6.0",
+	})
+	if err != nil {
+		t.Fatalf("RegisterRunner(victim): %v", err)
+	}
+	victimRunID := triggerReconnectRun(t, alice, h)
+	claimedRun, origLease, err := mem.Workflows.ClaimRunnerRun(
+		alice, victimRunID, victimRunner.GetId(), "inst-alice", "lease-alice-1",
+		0, 5*time.Minute, 80*time.Millisecond,
+	)
+	if err != nil {
+		t.Fatalf("ClaimRunnerRun: %v", err)
+	}
+	if err := mem.Workflows.AckDispatch(alice, victimRunID, claimedRun.ExecutionEpoch); err != nil {
+		t.Fatalf("AckDispatch: %v", err)
+	}
+
+	// Mallory connects a foreign runner and sends a Heartbeat claiming alice's active run.
+	malloryConn := openReconnectRunnerStream(t, mallory, h, &corev1.RegisterRunner{
+		Name:               "mallory-runner",
+		Runtime:            workflowRunnerRuntime,
+		Version:            "0.6.0",
+		InstanceId:         "inst-mallory",
+		Concurrency:        2,
+		ActiveRunsReported: true,
+	})
+	defer malloryConn.close(t)
+
+	malloryConn.stream.in <- &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_Heartbeat{
+			Heartbeat: &corev1.Heartbeat{
+				ActiveRunsReported: true,
+				ActiveRuns: []*corev1.ActiveRunnerRun{
+					{
+						RunId:          victimRunID,
+						ExecutionEpoch: int32(claimedRun.ExecutionEpoch),
+						LeaseId:        origLease.LeaseID,
+					},
+				},
+			},
+		},
+	}
+
+	// Wait past the original 80ms lease TTL; if mallory renewed the lease, it would be extended by defaultRunnerLeaseTTL (90s).
+	time.Sleep(120 * time.Millisecond)
+
+	leasesAfter, err := mem.Workflows.ListActiveRunnerLeases(alice, victimRunner.GetId(), "")
+	if err != nil || len(leasesAfter) != 1 {
+		t.Fatalf("ListActiveRunnerLeases = (%+v, %v), want 1 lease", leasesAfter, err)
+	}
+	if leasesAfter[0].LeaseExpiresAt.After(origLease.LeaseExpiresAt) {
+		t.Fatalf("foreign runner heartbeat renewed victim lease: before=%v after=%v", origLease.LeaseExpiresAt, leasesAfter[0].LeaseExpiresAt)
+	}
+
+	// Confirm the foreign runner did not track the victim run in its DaemonConn.
+	if hubConn, ok := h.Runner.hub.Daemon(malloryConn.runnerID); ok && hubConn.RunCount() != 0 {
+		t.Fatalf("foreign runner tracked unowned run: RunCount=%d, want 0", hubConn.RunCount())
+	}
+
+	// Confirm ExpireLeaseIfStale still expires the unrenewed victim lease normally.
+	if _, err := h.Workflow.Engine.HandleSchedulerTick(alice, workflows.TickRequest{}); err != nil {
+		t.Fatalf("HandleSchedulerTick: %v", err)
+	}
+	expiredRun, err := mem.Workflows.GetRun(alice, victimRunID)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if expiredRun.Phase != "completed" || expiredRun.Reason != "lease_expired" {
+		t.Fatalf("victim run after stale lease tick = %+v, want completed/lease_expired", expiredRun)
+	}
+}

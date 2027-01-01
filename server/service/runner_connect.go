@@ -18,11 +18,23 @@ import (
 )
 
 const (
-	runnerPingInterval       = 20 * time.Second
-	idleRunnerStatusEvery    = time.Hour
-	runnerConnLeaseTTL       = idleRunnerStatusEvery + storage.DaemonStaleAfter
-	runnerConnBusyRenewEvery = 15 * time.Minute
+	runnerPingInterval          = 20 * time.Second
+	idleRunnerStatusEvery       = time.Hour
+	runnerConnLeaseTTL          = idleRunnerStatusEvery + storage.DaemonStaleAfter
+	runnerConnBusyRenewEvery    = 15 * time.Minute
+	maxRunnerReportedActiveRuns = 256
 )
+
+func boundedReportedActiveRuns(runs []*corev1.ActiveRunnerRun, capacity int) []*corev1.ActiveRunnerRun {
+	limit := maxRunnerReportedActiveRuns
+	if capacity > 0 && capacity*4 > limit {
+		limit = capacity * 4
+	}
+	if len(runs) <= limit {
+		return runs
+	}
+	return runs[:limit]
+}
 
 func (s *RunnerService) runnerConnLeaseOwner() string {
 	return storage.FormatLeaseOwner(s.nodeID, "conn")
@@ -243,11 +255,20 @@ func (s *RunnerService) Connect(stream corev1.RunnerService_ConnectServer) error
 			now := time.Now()
 			var epochsSnapshot map[string]int
 			if hb != nil && hb.GetActiveRunsReported() {
-				reported := make(map[string]int, len(hb.GetActiveRuns()))
-				for _, ar := range hb.GetActiveRuns() {
+				bounded := boundedReportedActiveRuns(hb.GetActiveRuns(), conn.Capacity)
+				reported := make(map[string]int, len(bounded))
+				for _, ar := range bounded {
 					rid := strings.TrimSpace(ar.GetRunId())
 					ep := int(ar.GetExecutionEpoch())
 					if rid == "" || ep <= 0 {
+						continue
+					}
+					if _, dup := reported[rid]; dup {
+						continue
+					}
+					if _, owned := s.verifyRunnerOwnsRun(ctx, runner.GetId(), rid); !owned {
+						conn.UntrackRun(rid)
+						untrackActiveEpoch(rid)
 						continue
 					}
 					reported[rid] = ep
@@ -584,19 +605,24 @@ func (s *RunnerService) reconcileRunnerActiveLeasesOnConnect(
 	}
 
 	if reg != nil && reg.GetActiveRunsReported() {
+		reportedRuns := boundedReportedActiveRuns(reg.GetActiveRuns(), int(max(reg.GetConcurrency(), 0)))
 		allLeases, err := s.Workflows.ListActiveRunnerLeases(ctx, runnerID, "")
 		if err != nil {
-			// Fall back safely: still track the runner-reported run IDs so we
-			// never exceed runner concurrency even during transient DB errors.
-			restoredRunIDs = make([]string, 0, len(reg.GetActiveRuns()))
-			for _, ar := range reg.GetActiveRuns() {
+			// Fall back safely: preserve runner concurrency tracking without
+			// trusting unverified run IDs for lease renewal until the DB recovers.
+			restoredRunIDs = make([]string, 0, len(reportedRuns))
+			seen := make(map[string]struct{}, len(reportedRuns))
+			for _, ar := range reportedRuns {
 				rid := strings.TrimSpace(ar.GetRunId())
 				ep := int(ar.GetExecutionEpoch())
 				if rid == "" || ep <= 0 {
 					continue
 				}
+				if _, dup := seen[rid]; dup {
+					continue
+				}
+				seen[rid] = struct{}{}
 				restoredRunIDs = append(restoredRunIDs, rid)
-				restoredEpochs[rid] = ep
 			}
 			return restoredRunIDs, restoredEpochs, nil
 		}
@@ -604,9 +630,9 @@ func (s *RunnerService) reconcileRunnerActiveLeasesOnConnect(
 		for _, l := range allLeases {
 			leaseByRun[l.RunID] = l
 		}
-		restoredRunIDs = make([]string, 0, len(reg.GetActiveRuns()))
-		seen := make(map[string]struct{}, len(reg.GetActiveRuns()))
-		for _, ar := range reg.GetActiveRuns() {
+		restoredRunIDs = make([]string, 0, len(reportedRuns))
+		seen := make(map[string]struct{}, len(reportedRuns))
+		for _, ar := range reportedRuns {
 			rid := strings.TrimSpace(ar.GetRunId())
 			ep := int(ar.GetExecutionEpoch())
 			if rid == "" || ep <= 0 {
@@ -668,6 +694,10 @@ func (s *RunnerService) runnerHeartbeat(ctx context.Context, runnerID string, co
 		var staleRuns []string
 		if s.Workflows != nil {
 			for runID, epoch := range activeEpochs {
+				if _, owned := s.verifyRunnerOwnsRun(ctx, runnerID, runID); !owned {
+					staleRuns = append(staleRuns, runID)
+					continue
+				}
 				if err := s.Workflows.RenewLease(ctx, runID, epoch, defaultRunnerLeaseTTL); errors.Is(err, storage.ErrStaleEpoch) {
 					staleRuns = append(staleRuns, runID)
 				}
