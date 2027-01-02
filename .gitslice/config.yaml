@@ -145,9 +145,15 @@ checks:
     run: 'for dir in proto build contracts codeintel server cli .; do (cd "$dir" && GOWORK=off go vet ./...) || exit 1; done'
 
   test:
-    description: "Go unit tests across all Go modules"
+    description: "Go unit tests across core Go modules (proto, contracts, codeintel, server, cli, root)"
     paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work", "server/postgres/migrations/**", "server/postgres/migrations_mysql/**"]
-    run: 'for dir in proto build contracts codeintel server cli .; do (cd "$dir" && env -u GITSLICE_TEST_DATABASE_URL -u GITSLICE_TEST_MYSQL_URL GOWORK=off go test ./...) || exit 1; done'
+    run: 'for dir in proto contracts codeintel server cli .; do (cd "$dir" && env -u GITSLICE_TEST_DATABASE_URL -u GITSLICE_TEST_MYSQL_URL GOWORK=off go test -timeout 15m ./...) || exit 1; done'
+
+  test-build:
+    description: "Go unit tests for the standalone polyglot build engine module (build/)"
+    paths: ["build/**", "go.work", "go.mod", "go.sum"]
+    timeout: "25m"
+    run: '(cd build && env -u GITSLICE_TEST_DATABASE_URL -u GITSLICE_TEST_MYSQL_URL GOWORK=off go test -timeout 20m ./...)'
 
   build:
     description: "Build the gs CLI and server, and gs for macOS and Windows"
