@@ -267,6 +267,11 @@ have been removed):
 - Because open drafts already declare exact touched paths and disappear when
   landed or abandoned, teams and agents get early collision visibility with no
   separate reservation table or TTL management.
+- For explicit multi-agent DAG orchestration, runtime node appending,
+  disjoint `write_paths` step leases, stacked changeset wiring, SCIP semantic
+  overlap alerts, and auditable review-fix-land workflows, see
+  [47_dynamic_dag_workflows.md](47_dynamic_dag_workflows.md) and
+  [46_multi_agent_review_loops.md](46_multi_agent_review_loops.md).
 
 ### 7. Audit
 

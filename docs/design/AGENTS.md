@@ -44,6 +44,8 @@ Update the owning document when changing behavior, invariants, data models, or a
 | Real-time event streaming (`NotificationService.WatchEvents`), durable `eventbus`/`domain_events` cursors, stream keepalives, runner event socket, `gs workflow watch`, web `LiveEventsProvider` | `44_agent_push_notifications.md` |
 | Warm build-cache slices (`.gitslice/config.yaml` `cache:`, `CacheService`), hybrid FastCDC chunking, online object-store GC, and local `gs cache` pruning | `45_warm_build_cache_and_gc.md` |
 | Agent-native polyglot build system (`build/` standalone zero-dependency module: `build/graph`, `build/earlycutoff`, `build/symgraph`, `build/diag`, `build/cache`, `build/workspace`, `build/exec`, `build/lang/*`, `build/engine`, plus `cli/internal/buildadapter`, `cli/internal/cmd/build`, `BuildService`, action CAS, per-test reachability, effect profiles, `DiagnosticIR`, `BuildAttestation`) | `46_agent_native_build_system.md` |
+| Multi-agent review loops, model-family `owners.agent_approval` rules, escalations-only notification defaults, and structured review threads (`p0..nit`, `repro_patch`) | `46_multi_agent_review_loops.md` |
+| Dynamic DAG Workflows (`review_flow:` sugar, `needs:`, runtime `AppendSteps`, `lifecycle_scope: changeset`, budgets, `human_gate`/`wait_checks`/`land`, `.gs/run-context/` & `scratchpad`, `runs_on: claimable`, SCIP overlap alerts) | `47_dynamic_dag_workflows.md` |
 
 ## Document Structure & Reference Hygiene
 
