@@ -219,6 +219,7 @@ func runnerMatchesWorkflowRun(r *corev1.Runner, ownerSubject string, run storage
 	if run.ExecutionTarget != "runner" || run.TrustClass == string(workflowspec.TrustClassHosted) {
 		return false
 	}
+	wf = effectiveWorkflowForRun(wf, run)
 	meta := r.GetMetadata()
 	if wf.ExecutorKind == workflowspec.ExecutorAgent && wf.Agent != nil {
 		reqHarness := strings.ToLower(strings.TrimSpace(wf.Agent.Harness))

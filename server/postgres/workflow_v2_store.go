@@ -713,7 +713,7 @@ func (s *WorkflowV2Store) StartHostedRun(ctx context.Context, runID, leaseID str
 	).Scan(&invID, &execTarget, &phase, &curEpoch, &isRoot, &parentRun, &supBy, &targetSlice, &targetSliceVer, &scopeHash, &authDigest, &createdAt, &existingDeadline); err != nil {
 		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, err
 	}
-	if execTarget != "hosted" || phase != "queued" || supBy.Valid {
+	if (execTarget != "hosted" && execTarget != "server") || phase != "queued" || supBy.Valid {
 		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, storage.ErrConflict
 	}
 	if err := verifyActiveAttemptTx(ctx, tx, invID, runID, isRoot, parentRun); err != nil {
@@ -739,7 +739,7 @@ func (s *WorkflowV2Store) StartHostedRun(ctx context.Context, runID, leaseID str
 	res, err := tx.ExecContext(ctx,
 		`update workflow_runs
 		 set phase = 'running', execution_epoch = $1, started_at = $2, deadline = $3, updated_at = now()
-		 where id = $4 and execution_target = 'hosted' and phase = 'queued' and execution_epoch = $5`,
+		 where id = $4 and execution_target in ('hosted', 'server') and phase = 'queued' and execution_epoch = $5`,
 		newEpoch, now, nullTimePtr(updatedDeadline), runID, curEpoch,
 	)
 	if err != nil {
@@ -771,7 +771,7 @@ func (s *WorkflowV2Store) StartHostedRun(ctx context.Context, runID, leaseID str
 		return fullRun, leaseRec, nil
 	}
 	return storage.WorkflowRunRecord{
-		ID: runID, InvocationID: invID, Phase: "running", ExecutionEpoch: newEpoch, ExecutionTarget: "hosted",
+		ID: runID, InvocationID: invID, Phase: "running", ExecutionEpoch: newEpoch, ExecutionTarget: execTarget,
 	}, leaseRec, nil
 }
 

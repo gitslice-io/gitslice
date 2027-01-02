@@ -183,33 +183,6 @@ checks:
       (cd server && GOWORK=off go generate .)
       diff -ru "$tmp/proto" proto
       diff -u "$tmp/connect_adapters_gen.go" server/connect_adapters_gen.go
-
-  e2e-postgres:
-    description: "PostgreSQL storage end-to-end tests"
-    paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work", "server/postgres/migrations/**"]
-    services: [postgres]
-    run: '(cd server && GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" GOWORK=off go test -count=1 ./postgres)'
-
-  e2e-cli:
-    description: "CLI end-to-end tests against PostgreSQL"
-    paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work", "server/postgres/migrations/**"]
-    services: [postgres]
-    run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 -timeout 18m ./tests/cli'
-
-  e2e-rpc:
-    description: "RPC end-to-end tests against PostgreSQL"
-    paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work", "server/postgres/migrations/**"]
-    services: [postgres]
-    run: 'GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./tests/rpc'
-
-  e2e-mysql:
-    description: "MySQL 8.0 storage migration, conformance, workflow acceptance, and extended store tests"
-    paths: ["server/postgres/**/*.go", "server/postgres/migrations/**", "server/postgres/migrations_mysql/**", "server/internal/sqldb/**/*.go", "server/internal/workflows/**/*.go", "server/storage/**/*.go", "server/service/**/*.go", "server/go.mod", "server/go.sum", "go.mod", "go.sum"]
-    services: [mysql]
-    run: "(cd server && GITSLICE_TEST_MYSQL_URL=mysql://root:gitslice@mysql:3306/gitslice_test GOWORK=off go test -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL|MySQL$')"
-
-  e2e-tidb:
-    description: "TiDB storage migration, conformance, workflow acceptance, and extended store tests"
-    paths: ["server/postgres/**/*.go", "server/postgres/migrations/**", "server/postgres/migrations_mysql/**", "server/internal/sqldb/**/*.go", "server/internal/workflows/**/*.go", "server/storage/**/*.go", "server/service/**/*.go", "server/go.mod", "server/go.sum", "go.mod", "go.sum"]
-    services: [tidb]
-    run: "(cd server && GITSLICE_TEST_MYSQL_URL=tidb://root@tidb:4000/test GOWORK=off go test -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL|MySQL$')"
+  # Expensive DB/CLI/RPC E2E suites (e2e-postgres, e2e-rpc, e2e-cli, e2e-mysql,
+  # e2e-tidb) run as pre-deploy gates in .gitslice/workflows/deploy-server-vm.yaml
+  # rather than blocking every draft changeset merge.

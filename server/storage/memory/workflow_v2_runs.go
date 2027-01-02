@@ -439,7 +439,7 @@ func (s *WorkflowV2Store) StartHostedRun(_ context.Context, runID, leaseID strin
 	if !ok {
 		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, storage.ErrNotFound
 	}
-	if r.ExecutionTarget != "hosted" || r.Phase != "queued" || r.SupersededByRunID != "" {
+	if (r.ExecutionTarget != "hosted" && r.ExecutionTarget != "server") || r.Phase != "queued" || r.SupersededByRunID != "" {
 		return storage.WorkflowRunRecord{}, storage.WorkflowLeaseRecord{}, storage.ErrConflict
 	}
 	if err := s.verifyActiveAttemptLocked(r); err != nil {

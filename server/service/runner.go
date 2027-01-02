@@ -624,6 +624,7 @@ func (s *RunnerService) buildRunnerAssignment(
 	lease storage.WorkflowLeaseRecord,
 	runToken string,
 ) (*corev1.WorkflowRunAssignment, error) {
+	wf = effectiveWorkflowForRun(wf, run)
 	a := &corev1.WorkflowRunAssignment{
 		RunId:          run.ID,
 		ExecutionEpoch: int32(run.ExecutionEpoch),

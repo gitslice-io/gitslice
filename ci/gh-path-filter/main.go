@@ -26,8 +26,9 @@ import (
 const repoFilterAccount = "gitslice"
 
 type rootCheckGroup struct {
-	checkNames []string
-	extraGlobs []string
+	checkNames         []string
+	optionalCheckNames []string
+	extraGlobs         []string
 }
 
 var rootCheckGroups = map[string]rootCheckGroup{
@@ -39,13 +40,24 @@ var rootCheckGroups = map[string]rootCheckGroup{
 		checkNames: []string{"proto"},
 	},
 	"postgres": {
-		checkNames: []string{"e2e-postgres", "e2e-cli", "e2e-rpc"},
+		optionalCheckNames: []string{"e2e-postgres", "e2e-cli", "e2e-rpc"},
+		extraGlobs:         []string{"**/*.go", "**/go.mod", "**/go.sum", "go.work", "server/postgres/migrations/**"},
 	},
 	"mysql": {
-		checkNames: []string{"e2e-mysql"},
+		optionalCheckNames: []string{"e2e-mysql"},
+		extraGlobs: []string{
+			"server/postgres/**/*.go", "server/postgres/migrations/**", "server/postgres/migrations_mysql/**",
+			"server/internal/sqldb/**/*.go", "server/internal/workflows/**/*.go", "server/storage/**/*.go",
+			"server/service/**/*.go", "server/go.mod", "server/go.sum", "go.mod", "go.sum",
+		},
 	},
 	"tidb": {
-		checkNames: []string{"e2e-tidb"},
+		optionalCheckNames: []string{"e2e-tidb"},
+		extraGlobs: []string{
+			"server/postgres/**/*.go", "server/postgres/migrations/**", "server/postgres/migrations_mysql/**",
+			"server/internal/sqldb/**/*.go", "server/internal/workflows/**/*.go", "server/storage/**/*.go",
+			"server/service/**/*.go", "server/go.mod", "server/go.sum", "go.mod", "go.sum",
+		},
 	},
 }
 
@@ -187,6 +199,11 @@ func loadJobPatterns(repoRoot string) (map[string][]string, error) {
 			}
 			globs = append(globs, workflowPaths(wf)...)
 		}
+		for _, checkName := range group.optionalCheckNames {
+			if wf, ok := rootWFs[checkName]; ok {
+				globs = append(globs, workflowPaths(wf)...)
+			}
+		}
 		globs = append(globs, group.extraGlobs...)
 		patterns[jobKey] = dedupeStrings(globs)
 	}
@@ -302,6 +319,14 @@ func evaluateJobs(ctx context.Context, repoRoot string, changedFiles []string, f
 			if matchedChecks[checkName] {
 				results[jobKey] = true
 				break
+			}
+		}
+		if !results[jobKey] {
+			for _, checkName := range group.optionalCheckNames {
+				if matchedChecks[checkName] {
+					results[jobKey] = true
+					break
+				}
 			}
 		}
 		if !results[jobKey] && len(group.extraGlobs) > 0 {

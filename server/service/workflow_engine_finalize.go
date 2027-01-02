@@ -460,6 +460,40 @@ func compiledStepForRun(wf workflowspec.CompiledWorkflow, run storage.WorkflowRu
 	return workflowspec.CompiledStep{}, false
 }
 
+// effectiveWorkflowForRun projects the compiled step's execution fields onto a
+// shallow copy of wf when run is a child step of a multi-step pipeline so runner
+// routing, assignment building, token minting, and HTTP archive/cache endpoints
+// execute each step with its own runs_on, bash/agent/http config, services,
+// caches, egress, timeout, and secrets.
+func effectiveWorkflowForRun(wf workflowspec.CompiledWorkflow, run storage.WorkflowRunRecord) workflowspec.CompiledWorkflow {
+	if run.IsRoot || len(wf.Steps) == 0 {
+		return wf
+	}
+	step, ok := compiledStepForRun(wf, run)
+	if !ok {
+		return wf
+	}
+	eff := wf
+	eff.ExecutorKind = step.ExecutorKind
+	eff.Bash = step.Bash
+	eff.Worker = step.Worker
+	eff.HTTP = step.HTTP
+	eff.Agent = step.Agent
+	eff.Uses = step.Uses
+	eff.RunsOn = step.RunsOn
+	if step.TimeoutMS > 0 {
+		eff.TimeoutMS = step.TimeoutMS
+	}
+	if step.Egress != "" {
+		eff.Egress = step.Egress
+	}
+	eff.Network = step.Network
+	eff.Secrets = step.Secrets
+	eff.Reveal = step.Reveal
+	eff.Capabilities = step.Capabilities
+	return eff
+}
+
 func (e *WorkflowEngine) buildRetryRunRecord(run storage.WorkflowRunRecord, wf workflowspec.CompiledWorkflow, stepKey string) storage.WorkflowRunRecord {
 	nextID, _ := objectid.RandomID("wrun")
 	now := time.Now().UTC()

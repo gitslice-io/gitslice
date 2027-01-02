@@ -98,11 +98,13 @@ func (s *WorkflowRunService) verifyRunToken(ctx context.Context, rawToken string
 	var wf workflowspec.CompiledWorkflow
 	if rev, rerr := s.Workflows.GetRevision(ctx, inv.RevisionDigest); rerr == nil {
 		_ = json.Unmarshal([]byte(rev.CompiledSpecJSON), &wf)
+		wf = effectiveWorkflowForRun(wf, run)
 	}
 	return &verifiedRunCall{claims: claims, run: run, inv: inv, wf: wf}, nil
 }
 
 func (s *WorkflowRunService) mintRunTokenFor(run storage.WorkflowRunRecord, inv storage.WorkflowInvocationRecord, wf workflowspec.CompiledWorkflow) (string, []string, error) {
+	wf = effectiveWorkflowForRun(wf, run)
 	ops := []workflows.CapabilityOp{
 		workflows.OpHeartbeat,
 		workflows.OpAppendLog,
@@ -229,6 +231,7 @@ func (s *WorkflowRunService) buildStartRunResponse(ctx context.Context, run stor
 	if err := json.Unmarshal([]byte(rev.CompiledSpecJSON), &wf); err != nil {
 		return nil, status.Errorf(codes.Internal, "decode revision spec: %v", err)
 	}
+	wf = effectiveWorkflowForRun(wf, run)
 	if resetExecutionDeadline {
 		startedAt := time.Now().UTC()
 		if run.StartedAt != nil && !run.StartedAt.IsZero() {

@@ -156,9 +156,14 @@ func (e *WorkflowEngine) dispatchServerRun(ctx context.Context, run storage.Work
 
 func (e *WorkflowEngine) startPipelineSteps(ctx context.Context, parent storage.WorkflowRunRecord, inv storage.WorkflowInvocationRecord, wf workflowspec.CompiledWorkflow) error {
 	leaseID, _ := objectid.RandomID("wls")
-	wakeAt := time.Now().UTC().Add(defaultHostedLeaseTTL)
+	execTimeout := workflowRunExecutionTimeout(wf, "")
+	leaseTTL := execTimeout + time.Minute
+	if leaseTTL < defaultHostedLeaseTTL {
+		leaseTTL = defaultHostedLeaseTTL
+	}
+	wakeAt := time.Now().UTC().Add(leaseTTL)
 	pendingSeq, _ := e.preArmAlarm(ctx, wakeAt)
-	started, _, err := e.stores.Workflows.StartHostedRun(ctx, parent.ID, leaseID, pendingSeq, defaultHostedLeaseTTL)
+	started, _, err := e.stores.Workflows.StartHostedRun(ctx, parent.ID, leaseID, pendingSeq, leaseTTL)
 	e.resolveAlarm(ctx, pendingSeq, err == nil, wakeAt)
 	if err != nil {
 		return err
@@ -167,7 +172,7 @@ func (e *WorkflowEngine) startPipelineSteps(ctx context.Context, parent storage.
 	if started.StartedAt != nil && !started.StartedAt.IsZero() {
 		startedAt = started.StartedAt.UTC()
 	}
-	execDeadline := startedAt.Add(workflowRunExecutionTimeout(wf, ""))
+	execDeadline := startedAt.Add(execTimeout)
 	started.Deadline = &execDeadline
 	if len(wf.Steps) == 0 {
 		_, _ = e.stores.Workflows.FinishRunAndPromoteStaged(ctx, started.ID, started.ExecutionEpoch, "success", "", nil)
