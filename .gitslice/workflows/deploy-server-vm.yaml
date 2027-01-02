@@ -1,49 +1,259 @@
 # Single-VM production backend deploy (design/41_single_vm_deployment.md).
-# Builds a static Linux amd64 gitslice-server binary directly on the production
-# VM with persistent local Go module/build caches and activates it atomically.
+# Gates production activation on the full PostgreSQL/RPC/CLI/MySQL/TiDB E2E suites
+# running on container pool runners, then builds a static Linux amd64 gitslice-server
+# binary directly on the production VM and activates it atomically.
 version: 2
-description: Build static gitslice-server and activate on the production VM via prod-vm runner
+description: Run pre-deploy E2E suites on pool runners, then build and activate gitslice-server on prod-vm
 on:
   push: {}
   manual:
     roles: [admin, writer]
-paths: [cmd/**, contracts/**, codeintel/**, proto/**, server/**, cli/**, "**/go.mod", "**/go.sum", go.work, "!**/*.md"]
+paths: [cmd/**, contracts/**, codeintel/**, proto/**, server/**, cli/**, tests/**, "**/go.mod", "**/go.sum", go.work, "!**/*.md"]
+inputs:
+  skip_e2e:
+    type: boolean
+    description: "Skip pre-deploy E2E suites for emergency manual deploys"
+    default: "false"
 egress: direct
 concurrency:
   group: prod-vm-server
   scope: workflow
   policy: collapse-queued
-timeout: 15m
-runs_on:
-  self_hosted: [prod-vm]
-  host_exec: true
-bash:
-  checkout: folder
-  run: |
-    export PATH="/usr/local/go/bin:$PATH"
-    if [ -n "${GITSLICE_DEPLOY_CACHE_ROOT:-}" ]; then
-      CACHE_ROOT="$GITSLICE_DEPLOY_CACHE_ROOT"
-    elif [ -d /var/lib/gitslice-deployer ] && { [ -w /var/lib/gitslice-deployer/.cache ] || [ -w /var/lib/gitslice-deployer ]; }; then
-      CACHE_ROOT="/var/lib/gitslice-deployer/.cache/gitslice-deploy"
-    else
-      CACHE_ROOT="${HOME:-/tmp}/.cache/gitslice-deploy"
-    fi
-    export GOMODCACHE="$CACHE_ROOT/go-mod"
-    export GOCACHE="$CACHE_ROOT/go-build"
-    export GOMAXPROCS=2
-    mkdir -p "$GOMODCACHE" "$GOCACHE"
-    if command -v flock >/dev/null 2>&1; then
-      exec 9>>"$CACHE_ROOT/.prune.lock"
-      flock -s 9
-    fi
-    STAGE="$(mktemp -d)"
-    trap 'exec 9>&- 2>/dev/null || true; rm -rf "$STAGE"' EXIT
-    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -ldflags="-s -w" \
-      -o "$STAGE/gitslice-server" ./cmd/gitslice-server
-    exec 9>&- 2>/dev/null || true
-    chmod 0755 "$STAGE/gitslice-server"
-    RELEASE_SHA="${GITSLICE_COMMIT:-}"
-    if [ -z "$RELEASE_SHA" ]; then
-      RELEASE_SHA="$(sha256sum "$STAGE/gitslice-server" | awk '{print $1}')"
-    fi
-    sudo /opt/gitslice/bin/activate.sh "$RELEASE_SHA" "$STAGE/gitslice-server"
+timeout: 90m
+steps:
+  - id: e2e-postgres
+    runs_on: pool
+    egress: offline
+    timeout: 20m
+    bash:
+      checkout: folder
+      container:
+        build:
+          dockerfile: .gitslice/Dockerfile
+          inputs:
+            - go.work
+            - go.mod
+            - go.sum
+            - proto/go.mod
+            - proto/go.sum
+            - contracts/go.mod
+            - contracts/go.sum
+            - codeintel/go.mod
+            - codeintel/go.sum
+            - server/go.mod
+            - server/go.sum
+            - cli/go.mod
+            - cli/go.sum
+            - ci/proto/versions.env
+            - ci/proto/install-tools.sh
+        services: [postgres]
+      caches:
+        - key: "go-build-${{ hashFiles('go.sum') }}"
+          restore_keys: ["go-build-"]
+          paths: ["/cache/go-build"]
+          share_with_untrusted_read: true
+      env:
+        GOFLAGS: "-mod=readonly -buildvcs=false -trimpath"
+      run: |
+        if [ "${INPUT_SKIP_E2E:-false}" = "true" ]; then
+          echo "skip_e2e=true: skipping e2e-postgres"
+          exit 0
+        fi
+        (cd server && GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" GOWORK=off go test -count=1 ./postgres)
+
+  - id: e2e-rpc
+    runs_on: pool
+    egress: offline
+    timeout: 20m
+    bash:
+      checkout: folder
+      container:
+        build:
+          dockerfile: .gitslice/Dockerfile
+          inputs:
+            - go.work
+            - go.mod
+            - go.sum
+            - proto/go.mod
+            - proto/go.sum
+            - contracts/go.mod
+            - contracts/go.sum
+            - codeintel/go.mod
+            - codeintel/go.sum
+            - server/go.mod
+            - server/go.sum
+            - cli/go.mod
+            - cli/go.sum
+            - ci/proto/versions.env
+            - ci/proto/install-tools.sh
+        services: [postgres]
+      caches:
+        - key: "go-build-${{ hashFiles('go.sum') }}"
+          restore_keys: ["go-build-"]
+          paths: ["/cache/go-build"]
+          share_with_untrusted_read: true
+      env:
+        GOFLAGS: "-mod=readonly -buildvcs=false -trimpath"
+      run: |
+        if [ "${INPUT_SKIP_E2E:-false}" = "true" ]; then
+          echo "skip_e2e=true: skipping e2e-rpc"
+          exit 0
+        fi
+        GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 ./tests/rpc
+
+  - id: e2e-cli
+    runs_on: pool
+    egress: offline
+    timeout: 20m
+    bash:
+      checkout: folder
+      container:
+        build:
+          dockerfile: .gitslice/Dockerfile
+          inputs:
+            - go.work
+            - go.mod
+            - go.sum
+            - proto/go.mod
+            - proto/go.sum
+            - contracts/go.mod
+            - contracts/go.sum
+            - codeintel/go.mod
+            - codeintel/go.sum
+            - server/go.mod
+            - server/go.sum
+            - cli/go.mod
+            - cli/go.sum
+            - ci/proto/versions.env
+            - ci/proto/install-tools.sh
+        services: [postgres]
+      caches:
+        - key: "go-build-${{ hashFiles('go.sum') }}"
+          restore_keys: ["go-build-"]
+          paths: ["/cache/go-build"]
+          share_with_untrusted_read: true
+      env:
+        GOFLAGS: "-mod=readonly -buildvcs=false -trimpath"
+      run: |
+        if [ "${INPUT_SKIP_E2E:-false}" = "true" ]; then
+          echo "skip_e2e=true: skipping e2e-cli"
+          exit 0
+        fi
+        GITSLICE_TEST_DATABASE_URL="postgres://postgres@postgres:5432/postgres?sslmode=disable" go test -count=1 -timeout 18m ./tests/cli
+
+  - id: e2e-mysql
+    runs_on: pool
+    egress: offline
+    timeout: 20m
+    bash:
+      checkout: folder
+      container:
+        build:
+          dockerfile: .gitslice/Dockerfile
+          inputs:
+            - go.work
+            - go.mod
+            - go.sum
+            - proto/go.mod
+            - proto/go.sum
+            - contracts/go.mod
+            - contracts/go.sum
+            - codeintel/go.mod
+            - codeintel/go.sum
+            - server/go.mod
+            - server/go.sum
+            - cli/go.mod
+            - cli/go.sum
+            - ci/proto/versions.env
+            - ci/proto/install-tools.sh
+        services: [mysql]
+      caches:
+        - key: "go-build-${{ hashFiles('go.sum') }}"
+          restore_keys: ["go-build-"]
+          paths: ["/cache/go-build"]
+          share_with_untrusted_read: true
+      env:
+        GOFLAGS: "-mod=readonly -buildvcs=false -trimpath"
+      run: |
+        if [ "${INPUT_SKIP_E2E:-false}" = "true" ]; then
+          echo "skip_e2e=true: skipping e2e-mysql"
+          exit 0
+        fi
+        (cd server && GITSLICE_TEST_MYSQL_URL=mysql://root:gitslice@mysql:3306/gitslice_test GOWORK=off go test -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL|MySQL$')
+
+  - id: e2e-tidb
+    runs_on: pool
+    egress: offline
+    timeout: 20m
+    bash:
+      checkout: folder
+      container:
+        build:
+          dockerfile: .gitslice/Dockerfile
+          inputs:
+            - go.work
+            - go.mod
+            - go.sum
+            - proto/go.mod
+            - proto/go.sum
+            - contracts/go.mod
+            - contracts/go.sum
+            - codeintel/go.mod
+            - codeintel/go.sum
+            - server/go.mod
+            - server/go.sum
+            - cli/go.mod
+            - cli/go.sum
+            - ci/proto/versions.env
+            - ci/proto/install-tools.sh
+        services: [tidb]
+      caches:
+        - key: "go-build-${{ hashFiles('go.sum') }}"
+          restore_keys: ["go-build-"]
+          paths: ["/cache/go-build"]
+          share_with_untrusted_read: true
+      env:
+        GOFLAGS: "-mod=readonly -buildvcs=false -trimpath"
+      run: |
+        if [ "${INPUT_SKIP_E2E:-false}" = "true" ]; then
+          echo "skip_e2e=true: skipping e2e-tidb"
+          exit 0
+        fi
+        (cd server && GITSLICE_TEST_MYSQL_URL=tidb://root@tidb:4000/test GOWORK=off go test -count=1 ./postgres -run 'TestNormalizeMySQLDSN|TestMySQL|MySQL$')
+
+  - id: deploy
+    runs_on:
+      self_hosted: [prod-vm]
+      host_exec: true
+    egress: direct
+    timeout: 15m
+    bash:
+      checkout: folder
+      run: |
+        export PATH="/usr/local/go/bin:$PATH"
+        if [ -n "${GITSLICE_DEPLOY_CACHE_ROOT:-}" ]; then
+          CACHE_ROOT="$GITSLICE_DEPLOY_CACHE_ROOT"
+        elif [ -d /var/lib/gitslice-deployer ] && { [ -w /var/lib/gitslice-deployer/.cache ] || [ -w /var/lib/gitslice-deployer ]; }; then
+          CACHE_ROOT="/var/lib/gitslice-deployer/.cache/gitslice-deploy"
+        else
+          CACHE_ROOT="${HOME:-/tmp}/.cache/gitslice-deploy"
+        fi
+        export GOMODCACHE="$CACHE_ROOT/go-mod"
+        export GOCACHE="$CACHE_ROOT/go-build"
+        export GOMAXPROCS=2
+        mkdir -p "$GOMODCACHE" "$GOCACHE"
+        if command -v flock >/dev/null 2>&1; then
+          exec 9>>"$CACHE_ROOT/.prune.lock"
+          flock -s 9
+        fi
+        STAGE="$(mktemp -d)"
+        trap 'exec 9>&- 2>/dev/null || true; rm -rf "$STAGE"' EXIT
+        CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -ldflags="-s -w" \
+          -o "$STAGE/gitslice-server" ./cmd/gitslice-server
+        exec 9>&- 2>/dev/null || true
+        chmod 0755 "$STAGE/gitslice-server"
+        RELEASE_SHA="${GITSLICE_COMMIT:-}"
+        if [ -z "$RELEASE_SHA" ]; then
+          RELEASE_SHA="$(sha256sum "$STAGE/gitslice-server" | awk '{print $1}')"
+        fi
+        sudo /opt/gitslice/bin/activate.sh "$RELEASE_SHA" "$STAGE/gitslice-server"
