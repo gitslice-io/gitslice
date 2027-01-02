@@ -21,6 +21,8 @@ service NotificationService {
   // changeset transitions, runners, inbox notifications, and multi-run
   // incremental logs with gap detection) for targets the caller can read.
   rpc WatchEvents(WatchEventsRequest) returns (stream WatchEvent);
+  rpc GetNotificationSettings(GetNotificationSettingsRequest) returns (NotificationSettings);
+  rpc UpdateNotificationSettings(UpdateNotificationSettingsRequest) returns (NotificationSettings);
 }
 
 message Notification {
@@ -116,4 +118,28 @@ message WatchEvent {
   // Gap notice fields for "run.log.gap" when after_seq + 1 < min_retained_seq.
   int64 log_gap_dropped_through_seq = 19;
   string log_gap_reason = 20;
+}
+
+message NotificationSettings {
+  // "escalations_only" (default), "mentions_only", "all", or "muted".
+  string agent_comments = 1;
+  // "escalations_only" (default), "all", or "muted".
+  string agent_reviews = 2;
+  // "all" (default), "mentions_only", or "muted".
+  string human_comments = 3;
+  // "all" (default) or "muted".
+  string human_reviews = 4;
+  // Deliver escalation notifications (review loop converged, max rounds,
+  // disagreement, agent blocked, direct escalation). Default: true.
+  bool escalations = 5;
+  // "all" (default) or "muted".
+  string workflow_failures = 6;
+  // Deliver changeset submitted notifications. Default: true.
+  bool changeset_submitted = 7;
+}
+
+message GetNotificationSettingsRequest {}
+
+message UpdateNotificationSettingsRequest {
+  NotificationSettings settings = 1;
 }

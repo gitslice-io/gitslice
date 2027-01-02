@@ -820,6 +820,186 @@ func (x *WatchEvent) GetLogGapReason() string {
 	return ""
 }
 
+type NotificationSettings struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// "escalations_only" (default), "mentions_only", "all", or "muted".
+	AgentComments string `protobuf:"bytes,1,opt,name=agent_comments,json=agentComments,proto3" json:"agent_comments,omitempty"`
+	// "escalations_only" (default), "all", or "muted".
+	AgentReviews string `protobuf:"bytes,2,opt,name=agent_reviews,json=agentReviews,proto3" json:"agent_reviews,omitempty"`
+	// "all" (default), "mentions_only", or "muted".
+	HumanComments string `protobuf:"bytes,3,opt,name=human_comments,json=humanComments,proto3" json:"human_comments,omitempty"`
+	// "all" (default) or "muted".
+	HumanReviews string `protobuf:"bytes,4,opt,name=human_reviews,json=humanReviews,proto3" json:"human_reviews,omitempty"`
+	// Deliver escalation notifications (review loop converged, max rounds,
+	// disagreement, agent blocked, direct escalation). Default: true.
+	Escalations bool `protobuf:"varint,5,opt,name=escalations,proto3" json:"escalations,omitempty"`
+	// "all" (default) or "muted".
+	WorkflowFailures string `protobuf:"bytes,6,opt,name=workflow_failures,json=workflowFailures,proto3" json:"workflow_failures,omitempty"`
+	// Deliver changeset submitted notifications. Default: true.
+	ChangesetSubmitted bool `protobuf:"varint,7,opt,name=changeset_submitted,json=changesetSubmitted,proto3" json:"changeset_submitted,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *NotificationSettings) Reset() {
+	*x = NotificationSettings{}
+	mi := &file_proto_core_v1_notification_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NotificationSettings) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NotificationSettings) ProtoMessage() {}
+
+func (x *NotificationSettings) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_notification_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NotificationSettings.ProtoReflect.Descriptor instead.
+func (*NotificationSettings) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_notification_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *NotificationSettings) GetAgentComments() string {
+	if x != nil {
+		return x.AgentComments
+	}
+	return ""
+}
+
+func (x *NotificationSettings) GetAgentReviews() string {
+	if x != nil {
+		return x.AgentReviews
+	}
+	return ""
+}
+
+func (x *NotificationSettings) GetHumanComments() string {
+	if x != nil {
+		return x.HumanComments
+	}
+	return ""
+}
+
+func (x *NotificationSettings) GetHumanReviews() string {
+	if x != nil {
+		return x.HumanReviews
+	}
+	return ""
+}
+
+func (x *NotificationSettings) GetEscalations() bool {
+	if x != nil {
+		return x.Escalations
+	}
+	return false
+}
+
+func (x *NotificationSettings) GetWorkflowFailures() string {
+	if x != nil {
+		return x.WorkflowFailures
+	}
+	return ""
+}
+
+func (x *NotificationSettings) GetChangesetSubmitted() bool {
+	if x != nil {
+		return x.ChangesetSubmitted
+	}
+	return false
+}
+
+type GetNotificationSettingsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetNotificationSettingsRequest) Reset() {
+	*x = GetNotificationSettingsRequest{}
+	mi := &file_proto_core_v1_notification_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetNotificationSettingsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetNotificationSettingsRequest) ProtoMessage() {}
+
+func (x *GetNotificationSettingsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_notification_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetNotificationSettingsRequest.ProtoReflect.Descriptor instead.
+func (*GetNotificationSettingsRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_notification_proto_rawDescGZIP(), []int{10}
+}
+
+type UpdateNotificationSettingsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Settings      *NotificationSettings  `protobuf:"bytes,1,opt,name=settings,proto3" json:"settings,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateNotificationSettingsRequest) Reset() {
+	*x = UpdateNotificationSettingsRequest{}
+	mi := &file_proto_core_v1_notification_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateNotificationSettingsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateNotificationSettingsRequest) ProtoMessage() {}
+
+func (x *UpdateNotificationSettingsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_core_v1_notification_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateNotificationSettingsRequest.ProtoReflect.Descriptor instead.
+func (*UpdateNotificationSettingsRequest) Descriptor() ([]byte, []int) {
+	return file_proto_core_v1_notification_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *UpdateNotificationSettingsRequest) GetSettings() *NotificationSettings {
+	if x != nil {
+		return x.Settings
+	}
+	return nil
+}
+
 var File_proto_core_v1_notification_proto protoreflect.FileDescriptor
 
 const file_proto_core_v1_notification_proto_rawDesc = "" +
@@ -904,12 +1084,25 @@ const file_proto_core_v1_notification_proto_rawDesc = "" +
 	"log_stream\x18\x11 \x01(\tR\tlogStream\x12.\n" +
 	"\x13log_execution_epoch\x18\x12 \x01(\x05R\x11logExecutionEpoch\x12<\n" +
 	"\x1blog_gap_dropped_through_seq\x18\x13 \x01(\x03R\x17logGapDroppedThroughSeq\x12$\n" +
-	"\x0elog_gap_reason\x18\x14 \x01(\tR\flogGapReason2\xc3\x03\n" +
+	"\x0elog_gap_reason\x18\x14 \x01(\tR\flogGapReason\"\xae\x02\n" +
+	"\x14NotificationSettings\x12%\n" +
+	"\x0eagent_comments\x18\x01 \x01(\tR\ragentComments\x12#\n" +
+	"\ragent_reviews\x18\x02 \x01(\tR\fagentReviews\x12%\n" +
+	"\x0ehuman_comments\x18\x03 \x01(\tR\rhumanComments\x12#\n" +
+	"\rhuman_reviews\x18\x04 \x01(\tR\fhumanReviews\x12 \n" +
+	"\vescalations\x18\x05 \x01(\bR\vescalations\x12+\n" +
+	"\x11workflow_failures\x18\x06 \x01(\tR\x10workflowFailures\x12/\n" +
+	"\x13changeset_submitted\x18\a \x01(\bR\x12changesetSubmitted\" \n" +
+	"\x1eGetNotificationSettingsRequest\"g\n" +
+	"!UpdateNotificationSettingsRequest\x12B\n" +
+	"\bsettings\x18\x01 \x01(\v2&.gitslice.core.v1.NotificationSettingsR\bsettings2\xb3\x05\n" +
 	"\x13NotificationService\x12l\n" +
 	"\x11ListNotifications\x12*.gitslice.core.v1.ListNotificationsRequest\x1a+.gitslice.core.v1.ListNotificationsResponse\x12e\n" +
 	"\x14MarkNotificationRead\x12-.gitslice.core.v1.MarkNotificationReadRequest\x1a\x1e.gitslice.core.v1.Notification\x12\x81\x01\n" +
 	"\x18MarkAllNotificationsRead\x121.gitslice.core.v1.MarkAllNotificationsReadRequest\x1a2.gitslice.core.v1.MarkAllNotificationsReadResponse\x12S\n" +
-	"\vWatchEvents\x12$.gitslice.core.v1.WatchEventsRequest\x1a\x1c.gitslice.core.v1.WatchEvent0\x01B+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
+	"\vWatchEvents\x12$.gitslice.core.v1.WatchEventsRequest\x1a\x1c.gitslice.core.v1.WatchEvent0\x01\x12s\n" +
+	"\x17GetNotificationSettings\x120.gitslice.core.v1.GetNotificationSettingsRequest\x1a&.gitslice.core.v1.NotificationSettings\x12y\n" +
+	"\x1aUpdateNotificationSettings\x123.gitslice.core.v1.UpdateNotificationSettingsRequest\x1a&.gitslice.core.v1.NotificationSettingsB+Z)gitslice.io/gitslice/proto/core/v1;corev1b\x06proto3"
 
 var (
 	file_proto_core_v1_notification_proto_rawDescOnce sync.Once
@@ -923,53 +1116,61 @@ func file_proto_core_v1_notification_proto_rawDescGZIP() []byte {
 	return file_proto_core_v1_notification_proto_rawDescData
 }
 
-var file_proto_core_v1_notification_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_proto_core_v1_notification_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_proto_core_v1_notification_proto_goTypes = []any{
-	(*Notification)(nil),                     // 0: gitslice.core.v1.Notification
-	(*ListNotificationsRequest)(nil),         // 1: gitslice.core.v1.ListNotificationsRequest
-	(*ListNotificationsResponse)(nil),        // 2: gitslice.core.v1.ListNotificationsResponse
-	(*MirrorAlert)(nil),                      // 3: gitslice.core.v1.MirrorAlert
-	(*MarkNotificationReadRequest)(nil),      // 4: gitslice.core.v1.MarkNotificationReadRequest
-	(*MarkAllNotificationsReadRequest)(nil),  // 5: gitslice.core.v1.MarkAllNotificationsReadRequest
-	(*MarkAllNotificationsReadResponse)(nil), // 6: gitslice.core.v1.MarkAllNotificationsReadResponse
-	(*WatchEventsRequest)(nil),               // 7: gitslice.core.v1.WatchEventsRequest
-	(*WatchEvent)(nil),                       // 8: gitslice.core.v1.WatchEvent
-	nil,                                      // 9: gitslice.core.v1.WatchEventsRequest.LogAfterSeqEntry
-	(*PendingClaim)(nil),                     // 10: gitslice.core.v1.PendingClaim
-	(*AccountInvitation)(nil),                // 11: gitslice.core.v1.AccountInvitation
-	(*SliceRef)(nil),                         // 12: gitslice.core.v1.SliceRef
-	(*CheckVerdict)(nil),                     // 13: gitslice.core.v1.CheckVerdict
-	(*WorkflowRun)(nil),                      // 14: gitslice.core.v1.WorkflowRun
-	(*Changeset)(nil),                        // 15: gitslice.core.v1.Changeset
-	(*Runner)(nil),                           // 16: gitslice.core.v1.Runner
+	(*Notification)(nil),                      // 0: gitslice.core.v1.Notification
+	(*ListNotificationsRequest)(nil),          // 1: gitslice.core.v1.ListNotificationsRequest
+	(*ListNotificationsResponse)(nil),         // 2: gitslice.core.v1.ListNotificationsResponse
+	(*MirrorAlert)(nil),                       // 3: gitslice.core.v1.MirrorAlert
+	(*MarkNotificationReadRequest)(nil),       // 4: gitslice.core.v1.MarkNotificationReadRequest
+	(*MarkAllNotificationsReadRequest)(nil),   // 5: gitslice.core.v1.MarkAllNotificationsReadRequest
+	(*MarkAllNotificationsReadResponse)(nil),  // 6: gitslice.core.v1.MarkAllNotificationsReadResponse
+	(*WatchEventsRequest)(nil),                // 7: gitslice.core.v1.WatchEventsRequest
+	(*WatchEvent)(nil),                        // 8: gitslice.core.v1.WatchEvent
+	(*NotificationSettings)(nil),              // 9: gitslice.core.v1.NotificationSettings
+	(*GetNotificationSettingsRequest)(nil),    // 10: gitslice.core.v1.GetNotificationSettingsRequest
+	(*UpdateNotificationSettingsRequest)(nil), // 11: gitslice.core.v1.UpdateNotificationSettingsRequest
+	nil,                       // 12: gitslice.core.v1.WatchEventsRequest.LogAfterSeqEntry
+	(*PendingClaim)(nil),      // 13: gitslice.core.v1.PendingClaim
+	(*AccountInvitation)(nil), // 14: gitslice.core.v1.AccountInvitation
+	(*SliceRef)(nil),          // 15: gitslice.core.v1.SliceRef
+	(*CheckVerdict)(nil),      // 16: gitslice.core.v1.CheckVerdict
+	(*WorkflowRun)(nil),       // 17: gitslice.core.v1.WorkflowRun
+	(*Changeset)(nil),         // 18: gitslice.core.v1.Changeset
+	(*Runner)(nil),            // 19: gitslice.core.v1.Runner
 }
 var file_proto_core_v1_notification_proto_depIdxs = []int32{
 	0,  // 0: gitslice.core.v1.ListNotificationsResponse.notifications:type_name -> gitslice.core.v1.Notification
-	10, // 1: gitslice.core.v1.ListNotificationsResponse.pending_claims:type_name -> gitslice.core.v1.PendingClaim
-	11, // 2: gitslice.core.v1.ListNotificationsResponse.pending_invitations:type_name -> gitslice.core.v1.AccountInvitation
+	13, // 1: gitslice.core.v1.ListNotificationsResponse.pending_claims:type_name -> gitslice.core.v1.PendingClaim
+	14, // 2: gitslice.core.v1.ListNotificationsResponse.pending_invitations:type_name -> gitslice.core.v1.AccountInvitation
 	3,  // 3: gitslice.core.v1.ListNotificationsResponse.mirror_alerts:type_name -> gitslice.core.v1.MirrorAlert
-	12, // 4: gitslice.core.v1.MirrorAlert.slice:type_name -> gitslice.core.v1.SliceRef
-	12, // 5: gitslice.core.v1.WatchEventsRequest.slice_refs:type_name -> gitslice.core.v1.SliceRef
-	9,  // 6: gitslice.core.v1.WatchEventsRequest.log_after_seq:type_name -> gitslice.core.v1.WatchEventsRequest.LogAfterSeqEntry
-	13, // 7: gitslice.core.v1.WatchEvent.check_verdict:type_name -> gitslice.core.v1.CheckVerdict
-	14, // 8: gitslice.core.v1.WatchEvent.workflow_run:type_name -> gitslice.core.v1.WorkflowRun
-	15, // 9: gitslice.core.v1.WatchEvent.changeset:type_name -> gitslice.core.v1.Changeset
+	15, // 4: gitslice.core.v1.MirrorAlert.slice:type_name -> gitslice.core.v1.SliceRef
+	15, // 5: gitslice.core.v1.WatchEventsRequest.slice_refs:type_name -> gitslice.core.v1.SliceRef
+	12, // 6: gitslice.core.v1.WatchEventsRequest.log_after_seq:type_name -> gitslice.core.v1.WatchEventsRequest.LogAfterSeqEntry
+	16, // 7: gitslice.core.v1.WatchEvent.check_verdict:type_name -> gitslice.core.v1.CheckVerdict
+	17, // 8: gitslice.core.v1.WatchEvent.workflow_run:type_name -> gitslice.core.v1.WorkflowRun
+	18, // 9: gitslice.core.v1.WatchEvent.changeset:type_name -> gitslice.core.v1.Changeset
 	0,  // 10: gitslice.core.v1.WatchEvent.notification:type_name -> gitslice.core.v1.Notification
-	12, // 11: gitslice.core.v1.WatchEvent.slice:type_name -> gitslice.core.v1.SliceRef
-	16, // 12: gitslice.core.v1.WatchEvent.runner:type_name -> gitslice.core.v1.Runner
-	1,  // 13: gitslice.core.v1.NotificationService.ListNotifications:input_type -> gitslice.core.v1.ListNotificationsRequest
-	4,  // 14: gitslice.core.v1.NotificationService.MarkNotificationRead:input_type -> gitslice.core.v1.MarkNotificationReadRequest
-	5,  // 15: gitslice.core.v1.NotificationService.MarkAllNotificationsRead:input_type -> gitslice.core.v1.MarkAllNotificationsReadRequest
-	7,  // 16: gitslice.core.v1.NotificationService.WatchEvents:input_type -> gitslice.core.v1.WatchEventsRequest
-	2,  // 17: gitslice.core.v1.NotificationService.ListNotifications:output_type -> gitslice.core.v1.ListNotificationsResponse
-	0,  // 18: gitslice.core.v1.NotificationService.MarkNotificationRead:output_type -> gitslice.core.v1.Notification
-	6,  // 19: gitslice.core.v1.NotificationService.MarkAllNotificationsRead:output_type -> gitslice.core.v1.MarkAllNotificationsReadResponse
-	8,  // 20: gitslice.core.v1.NotificationService.WatchEvents:output_type -> gitslice.core.v1.WatchEvent
-	17, // [17:21] is the sub-list for method output_type
-	13, // [13:17] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	15, // 11: gitslice.core.v1.WatchEvent.slice:type_name -> gitslice.core.v1.SliceRef
+	19, // 12: gitslice.core.v1.WatchEvent.runner:type_name -> gitslice.core.v1.Runner
+	9,  // 13: gitslice.core.v1.UpdateNotificationSettingsRequest.settings:type_name -> gitslice.core.v1.NotificationSettings
+	1,  // 14: gitslice.core.v1.NotificationService.ListNotifications:input_type -> gitslice.core.v1.ListNotificationsRequest
+	4,  // 15: gitslice.core.v1.NotificationService.MarkNotificationRead:input_type -> gitslice.core.v1.MarkNotificationReadRequest
+	5,  // 16: gitslice.core.v1.NotificationService.MarkAllNotificationsRead:input_type -> gitslice.core.v1.MarkAllNotificationsReadRequest
+	7,  // 17: gitslice.core.v1.NotificationService.WatchEvents:input_type -> gitslice.core.v1.WatchEventsRequest
+	10, // 18: gitslice.core.v1.NotificationService.GetNotificationSettings:input_type -> gitslice.core.v1.GetNotificationSettingsRequest
+	11, // 19: gitslice.core.v1.NotificationService.UpdateNotificationSettings:input_type -> gitslice.core.v1.UpdateNotificationSettingsRequest
+	2,  // 20: gitslice.core.v1.NotificationService.ListNotifications:output_type -> gitslice.core.v1.ListNotificationsResponse
+	0,  // 21: gitslice.core.v1.NotificationService.MarkNotificationRead:output_type -> gitslice.core.v1.Notification
+	6,  // 22: gitslice.core.v1.NotificationService.MarkAllNotificationsRead:output_type -> gitslice.core.v1.MarkAllNotificationsReadResponse
+	8,  // 23: gitslice.core.v1.NotificationService.WatchEvents:output_type -> gitslice.core.v1.WatchEvent
+	9,  // 24: gitslice.core.v1.NotificationService.GetNotificationSettings:output_type -> gitslice.core.v1.NotificationSettings
+	9,  // 25: gitslice.core.v1.NotificationService.UpdateNotificationSettings:output_type -> gitslice.core.v1.NotificationSettings
+	20, // [20:26] is the sub-list for method output_type
+	14, // [14:20] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_proto_core_v1_notification_proto_init() }
@@ -989,7 +1190,7 @@ func file_proto_core_v1_notification_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_core_v1_notification_proto_rawDesc), len(file_proto_core_v1_notification_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

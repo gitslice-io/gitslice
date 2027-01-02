@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gitslice.io/gitslice/core/objectid"
+	"gitslice.io/gitslice/server/internal/sqldb"
 	"gitslice.io/gitslice/server/storage"
 )
 
@@ -221,4 +222,115 @@ func (s *NotificationStore) MarkAllNotificationsRead(ctx context.Context, recipi
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+func (s *NotificationStore) GetNotificationPreferences(ctx context.Context, subjectID string) (storage.NotificationPreferences, error) {
+	subjectID = strings.TrimSpace(subjectID)
+	if subjectID == "" {
+		return storage.NotificationPreferences{}, fmt.Errorf("%w: subject_id is required", storage.ErrInvalid)
+	}
+	var prefs storage.NotificationPreferences
+	err := s.db.QueryRowContext(ctx, `
+		select subject_id, agent_comments, agent_reviews, human_comments, human_reviews,
+		       escalations, workflow_failures, changeset_submitted, updated_at
+		from notification_preferences
+		where subject_id = $1
+	`, subjectID).Scan(
+		&prefs.SubjectID, &prefs.AgentComments, &prefs.AgentReviews,
+		&prefs.HumanComments, &prefs.HumanReviews, &prefs.Escalations,
+		&prefs.WorkflowFailures, &prefs.ChangesetSubmitted, &prefs.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return storage.DefaultNotificationPreferences(subjectID), nil
+	}
+	if err != nil {
+		return storage.NotificationPreferences{}, err
+	}
+	prefs.UpdatedAt = prefs.UpdatedAt.UTC()
+	return prefs, nil
+}
+
+func (s *NotificationStore) GetNotificationPreferencesByIDs(ctx context.Context, subjectIDs []string) (map[string]storage.NotificationPreferences, error) {
+	out := make(map[string]storage.NotificationPreferences, len(subjectIDs))
+	ids := make([]string, 0, len(subjectIDs))
+	for _, raw := range subjectIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, ok := out[id]; ok {
+			continue
+		}
+		out[id] = storage.DefaultNotificationPreferences(id)
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	err := sqldb.ChunkSlice(ids, 500, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select subject_id, agent_comments, agent_reviews, human_comments, human_reviews,
+			       escalations, workflow_failures, changeset_submitted, updated_at
+			from notification_preferences
+			where subject_id in (`+inSQL+`)
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var prefs storage.NotificationPreferences
+			if err := rows.Scan(
+				&prefs.SubjectID, &prefs.AgentComments, &prefs.AgentReviews,
+				&prefs.HumanComments, &prefs.HumanReviews, &prefs.Escalations,
+				&prefs.WorkflowFailures, &prefs.ChangesetSubmitted, &prefs.UpdatedAt,
+			); err != nil {
+				return err
+			}
+			prefs.UpdatedAt = prefs.UpdatedAt.UTC()
+			out[prefs.SubjectID] = prefs
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *NotificationStore) UpsertNotificationPreferences(ctx context.Context, prefs storage.NotificationPreferences) (storage.NotificationPreferences, error) {
+	prefs.SubjectID = strings.TrimSpace(prefs.SubjectID)
+	if prefs.SubjectID == "" {
+		return storage.NotificationPreferences{}, fmt.Errorf("%w: subject_id is required", storage.ErrInvalid)
+	}
+	norm, err := storage.NormalizeAndValidateNotificationPreferences(prefs)
+	if err != nil {
+		return storage.NotificationPreferences{}, err
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	norm.UpdatedAt = now
+
+	upsertSQL := upsertDoUpdateValuesSQL(
+		dialectForDB(s.db),
+		"notification_preferences",
+		[]string{
+			"subject_id", "agent_comments", "agent_reviews", "human_comments", "human_reviews",
+			"escalations", "workflow_failures", "changeset_submitted", "updated_at",
+		},
+		[]string{"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9"},
+		[]string{"subject_id"},
+		[]string{
+			"agent_comments", "agent_reviews", "human_comments", "human_reviews",
+			"escalations", "workflow_failures", "changeset_submitted", "updated_at",
+		},
+		nil,
+	)
+	if _, err := s.db.ExecContext(ctx, upsertSQL,
+		norm.SubjectID, norm.AgentComments, norm.AgentReviews, norm.HumanComments, norm.HumanReviews,
+		norm.Escalations, norm.WorkflowFailures, norm.ChangesetSubmitted, now,
+	); err != nil {
+		return storage.NotificationPreferences{}, err
+	}
+	return norm, nil
 }

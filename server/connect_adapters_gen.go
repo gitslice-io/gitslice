@@ -536,6 +536,14 @@ func (a connectNotificationServiceAdapter) WatchEvents(ctx context.Context, req 
 	return connectError(a.svc.WatchEvents(req.Msg, newConnectServerStream(ctx, stream)))
 }
 
+func (a connectNotificationServiceAdapter) GetNotificationSettings(ctx context.Context, req *connect.Request[corev1.GetNotificationSettingsRequest]) (*connect.Response[corev1.NotificationSettings], error) {
+	return connectResponse(a.svc.GetNotificationSettings(ctx, req.Msg))
+}
+
+func (a connectNotificationServiceAdapter) UpdateNotificationSettings(ctx context.Context, req *connect.Request[corev1.UpdateNotificationSettingsRequest]) (*connect.Response[corev1.NotificationSettings], error) {
+	return connectResponse(a.svc.UpdateNotificationSettings(ctx, req.Msg))
+}
+
 type connectReleaseServiceAdapter struct {
 	svc *service.ReleaseService
 }

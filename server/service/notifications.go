@@ -41,3 +41,7 @@ func notifyChangesetSubmitted(ctx context.Context, auth roleAndSubjectStore, sto
 func notifyExternalCIApprovalNeeded(ctx context.Context, auth storage.AuthStore, slices storage.SliceStore, store storage.NotificationStore, cs *corev1.Changeset, slice *corev1.Slice, patchset *corev1.Patchset, proposerSubjectID string) {
 	notification.NotifyExternalCIApprovalNeeded(ctx, auth, slices, store, cs, slice, patchset, proposerSubjectID)
 }
+
+func notifyChangesetEscalation(ctx context.Context, auth roleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, actorSubjectID string, extraRecipients []string, title, body, href, dedupeKey string) {
+	notification.NotifyChangesetEscalation(ctx, auth, store, cs, actorSubjectID, extraRecipients, title, body, href, dedupeKey)
+}

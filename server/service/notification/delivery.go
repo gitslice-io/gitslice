@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -16,6 +17,151 @@ import (
 )
 
 const maxCIApprovalNeedRecipients = 25
+
+var mentionTokenRe = regexp.MustCompile(`(^|[^a-zA-Z0-9_./-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})\b`)
+
+// ExtractMentionedUsernames extracts unique lowercase @username handles from text
+// (ignoring email addresses and @account/group paths).
+func ExtractMentionedUsernames(text string) []string {
+	matches := mentionTokenRe.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(matches))
+	var out []string
+	for _, m := range matches {
+		if len(m) < 6 {
+			continue
+		}
+		end := m[5]
+		if end < len(text) && text[end] == '/' {
+			// Skip @account/group references.
+			continue
+		}
+		handle := strings.ToLower(strings.TrimSpace(text[m[4]:m[5]]))
+		if handle == "" {
+			continue
+		}
+		if _, dup := seen[handle]; dup {
+			continue
+		}
+		seen[handle] = struct{}{}
+		out = append(out, handle)
+	}
+	return out
+}
+
+type usernameResolver interface {
+	SubjectIDForUsername(ctx context.Context, username string) (string, error)
+}
+
+func resolveMentionedSubjects(ctx context.Context, auth svckit.RoleAndSubjectStore, text string) map[string]bool {
+	handles := ExtractMentionedUsernames(text)
+	if len(handles) == 0 || auth == nil {
+		return nil
+	}
+	resolver, ok := auth.(usernameResolver)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]bool, len(handles))
+	for _, handle := range handles {
+		if sid, err := resolver.SubjectIDForUsername(ctx, handle); err == nil && strings.TrimSpace(sid) != "" {
+			out[strings.TrimSpace(sid)] = true
+		}
+	}
+	return out
+}
+
+func isActorAgent(ctx context.Context, auth svckit.RoleAndSubjectStore, actorSubjectID string) bool {
+	id := strings.TrimSpace(actorSubjectID)
+	if id == "" {
+		return false
+	}
+	if auth != nil {
+		if subjects, err := auth.SubjectsByIDs(ctx, []string{id}); err == nil {
+			if subj, ok := subjects[id]; ok {
+				return strings.EqualFold(strings.TrimSpace(subj.Kind), "agent")
+			}
+		}
+	}
+	return strings.HasPrefix(strings.ToLower(id), "agent_")
+}
+
+// ShouldDeliverToRecipient evaluates whether a notification of kind from actorIsAgent
+// should be delivered under prefs.
+func ShouldDeliverToRecipient(prefs storage.NotificationPreferences, kind string, actorIsAgent, isMentioned bool) bool {
+	switch kind {
+	case storage.NotificationKindChangesetEscalation:
+		return prefs.Escalations
+	case storage.NotificationKindChangesetCommented:
+		if actorIsAgent {
+			switch prefs.AgentComments {
+			case storage.NotifyModeAll:
+				return true
+			case storage.NotifyModeMuted:
+				return false
+			case storage.NotifyModeMentionsOnly, storage.NotifyModeEscalationsOnly, "":
+				return isMentioned
+			default:
+				return isMentioned
+			}
+		}
+		switch prefs.HumanComments {
+		case storage.NotifyModeMuted:
+			return false
+		case storage.NotifyModeMentionsOnly:
+			return isMentioned
+		default: // "all"
+			return true
+		}
+	case storage.NotificationKindChangesetApproved, storage.NotificationKindChangesetChangesRequested:
+		if actorIsAgent {
+			return prefs.AgentReviews == storage.NotifyModeAll
+		}
+		return prefs.HumanReviews != storage.NotifyModeMuted
+	case storage.NotificationKindWorkflowRunFailed:
+		return prefs.WorkflowFailures != storage.NotifyModeMuted
+	case storage.NotificationKindChangesetSubmitted:
+		return prefs.ChangesetSubmitted
+	default:
+		return true
+	}
+}
+
+// FilterRecipientsByPreferences filters recipients against their stored (or default)
+// notification preferences.
+func FilterRecipientsByPreferences(
+	ctx context.Context,
+	auth svckit.RoleAndSubjectStore,
+	store storage.NotificationStore,
+	recipients []string,
+	kind string,
+	actorSubjectID string,
+	mentionedSubjectIDs map[string]bool,
+) []string {
+	if len(recipients) == 0 {
+		return nil
+	}
+	actorAgent := isActorAgent(ctx, auth, actorSubjectID)
+	var prefsByID map[string]storage.NotificationPreferences
+	if store != nil {
+		if loaded, err := store.GetNotificationPreferencesByIDs(ctx, recipients); err == nil {
+			prefsByID = loaded
+		}
+	}
+	out := make([]string, 0, len(recipients))
+	for _, r := range recipients {
+		prefs, ok := prefsByID[r]
+		if !ok {
+			prefs = storage.DefaultNotificationPreferences(r)
+		}
+		if ShouldDeliverToRecipient(prefs, kind, actorAgent, mentionedSubjectIDs[r]) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
 
 // ToProto converts a persisted storage.Notification to its protobuf wire representation.
 func ToProto(ctx context.Context, dir svckit.SubjectDirectory, n storage.Notification) *corev1.Notification {
@@ -162,12 +308,14 @@ func Deliver(ctx context.Context, store storage.NotificationStore, recipients []
 	}
 }
 
-// NotifyChangesetApproved notifies the changeset author (and controller) when approved.
+// NotifyChangesetApproved notifies the changeset author (and controller) when approved,
+// respecting per-user notification preferences (agent reviews default to escalations_only).
 func NotifyChangesetApproved(ctx context.Context, auth svckit.RoleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, approverSubjectID string) {
 	if store == nil || cs == nil {
 		return
 	}
 	recipients := ExpandRecipients(ctx, auth, []string{cs.GetAuthor()}, approverSubjectID)
+	recipients = FilterRecipientsByPreferences(ctx, auth, store, recipients, storage.NotificationKindChangesetApproved, approverSubjectID, nil)
 	if len(recipients) == 0 {
 		return
 	}
@@ -188,12 +336,14 @@ func NotifyChangesetApproved(ctx context.Context, auth svckit.RoleAndSubjectStor
 	})
 }
 
-// NotifyChangesetChangesRequested notifies the changeset author (and controller) when changes are requested.
+// NotifyChangesetChangesRequested notifies the changeset author (and controller) when changes
+// are requested, respecting per-user notification preferences.
 func NotifyChangesetChangesRequested(ctx context.Context, auth svckit.RoleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, reviewerSubjectID, reviewBody string) {
 	if store == nil || cs == nil {
 		return
 	}
 	recipients := ExpandRecipients(ctx, auth, []string{cs.GetAuthor()}, reviewerSubjectID)
+	recipients = FilterRecipientsByPreferences(ctx, auth, store, recipients, storage.NotificationKindChangesetChangesRequested, reviewerSubjectID, nil)
 	if len(recipients) == 0 {
 		return
 	}
@@ -226,16 +376,23 @@ func NotifyChangesetCommented(ctx context.Context, auth svckit.RoleAndSubjectSto
 }
 
 // NotifyChangesetCommentedRecipients notifies the changeset author, any extra
-// thread participants (creator and prior commenters), and their controllers
-// when a review comment or thread reply is added, excluding commenterSubjectID.
+// thread participants (creator and prior commenters), any @mentioned users, and
+// their controllers when a review comment or thread reply is added, respecting
+// per-user notification preferences (agent comments default to escalations_only
+// unless the recipient is explicitly @mentioned).
 func NotifyChangesetCommentedRecipients(ctx context.Context, auth svckit.RoleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, commenterSubjectID string, extraRecipients []string, commentPath, threadID, commentBody, commentID string) {
 	if store == nil || cs == nil {
 		return
 	}
-	primaries := make([]string, 0, 1+len(extraRecipients))
+	mentioned := resolveMentionedSubjects(ctx, auth, commentBody)
+	primaries := make([]string, 0, 1+len(extraRecipients)+len(mentioned))
 	primaries = append(primaries, cs.GetAuthor())
 	primaries = append(primaries, extraRecipients...)
+	for sid := range mentioned {
+		primaries = append(primaries, sid)
+	}
 	recipients := ExpandRecipients(ctx, auth, primaries, commenterSubjectID)
+	recipients = FilterRecipientsByPreferences(ctx, auth, store, recipients, storage.NotificationKindChangesetCommented, commenterSubjectID, mentioned)
 	if len(recipients) == 0 {
 		return
 	}
@@ -259,6 +416,49 @@ func NotifyChangesetCommentedRecipients(ctx context.Context, auth svckit.RoleAnd
 		PatchsetID:     cs.GetCurrentPatchsetId(),
 		Account:        cs.GetAuthoringSlice().GetAccount(),
 		DedupeKey:      fmt.Sprintf("comment:%s:%s", cs.GetId(), commentID),
+	})
+}
+
+// NotifyChangesetEscalation sends a high-signal escalation notification
+// (review loop converged, max rounds reached, disagreement, or agent blocked)
+// to the changeset author, loop starter, and their human controllers.
+func NotifyChangesetEscalation(
+	ctx context.Context,
+	auth svckit.RoleAndSubjectStore,
+	store storage.NotificationStore,
+	cs *corev1.Changeset,
+	actorSubjectID string,
+	extraRecipients []string,
+	title, body, href, dedupeKey string,
+) {
+	if store == nil || cs == nil {
+		return
+	}
+	primaries := make([]string, 0, 1+len(extraRecipients))
+	primaries = append(primaries, cs.GetAuthor())
+	primaries = append(primaries, extraRecipients...)
+	// Do not suppress self when actor is an agent notifying its human controller.
+	recipients := ExpandRecipients(ctx, auth, primaries, "")
+	recipients = FilterRecipientsByPreferences(ctx, auth, store, recipients, storage.NotificationKindChangesetEscalation, actorSubjectID, nil)
+	if len(recipients) == 0 {
+		return
+	}
+	if strings.TrimSpace(href) == "" {
+		href = ChangesetHref(cs)
+	}
+	if len(body) > 240 {
+		body = body[:240] + "…"
+	}
+	Deliver(ctx, store, recipients, storage.Notification{
+		Kind:           storage.NotificationKindChangesetEscalation,
+		ActorSubjectID: actorSubjectID,
+		Title:          strings.TrimSpace(title),
+		Body:           strings.TrimSpace(body),
+		Href:           strings.TrimSpace(href),
+		ChangesetID:    cs.GetId(),
+		PatchsetID:     cs.GetCurrentPatchsetId(),
+		Account:        cs.GetAuthoringSlice().GetAccount(),
+		DedupeKey:      strings.TrimSpace(dedupeKey),
 	})
 }
 
@@ -292,13 +492,15 @@ func NotifyPatchsetCIApproved(ctx context.Context, auth svckit.RoleAndSubjectSto
 }
 
 // NotifyChangesetSubmitted notifies the changeset author, submitter, and their
-// controllers when a changeset lands (including self-landed changesets).
+// controllers when a changeset lands (including self-landed changesets),
+// respecting per-user changeset_submitted preferences.
 func NotifyChangesetSubmitted(ctx context.Context, auth svckit.RoleAndSubjectStore, store storage.NotificationStore, cs *corev1.Changeset, submitterSubjectID string) {
 	if store == nil || cs == nil {
 		return
 	}
 	submitterSubjectID = strings.TrimSpace(submitterSubjectID)
 	recipients := ExpandRecipients(ctx, auth, []string{cs.GetAuthor(), submitterSubjectID}, "")
+	recipients = FilterRecipientsByPreferences(ctx, auth, store, recipients, storage.NotificationKindChangesetSubmitted, submitterSubjectID, nil)
 	if len(recipients) == 0 {
 		return
 	}

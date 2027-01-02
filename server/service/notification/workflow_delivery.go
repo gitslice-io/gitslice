@@ -107,6 +107,7 @@ func NotifyWorkflowRunFinished(ctx context.Context, deps WorkflowNotificationDep
 	default:
 		return
 	}
+	recipients = FilterRecipientsByPreferences(nctx, deps.Auth, deps.Notifications, recipients, kind, actorID, nil)
 	if len(recipients) == 0 {
 		return
 	}

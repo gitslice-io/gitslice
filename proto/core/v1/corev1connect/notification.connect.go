@@ -45,6 +45,12 @@ const (
 	// NotificationServiceWatchEventsProcedure is the fully-qualified name of the NotificationService's
 	// WatchEvents RPC.
 	NotificationServiceWatchEventsProcedure = "/gitslice.core.v1.NotificationService/WatchEvents"
+	// NotificationServiceGetNotificationSettingsProcedure is the fully-qualified name of the
+	// NotificationService's GetNotificationSettings RPC.
+	NotificationServiceGetNotificationSettingsProcedure = "/gitslice.core.v1.NotificationService/GetNotificationSettings"
+	// NotificationServiceUpdateNotificationSettingsProcedure is the fully-qualified name of the
+	// NotificationService's UpdateNotificationSettings RPC.
+	NotificationServiceUpdateNotificationSettingsProcedure = "/gitslice.core.v1.NotificationService/UpdateNotificationSettings"
 )
 
 // NotificationServiceClient is a client for the gitslice.core.v1.NotificationService service.
@@ -56,6 +62,8 @@ type NotificationServiceClient interface {
 	// changeset transitions, runners, inbox notifications, and multi-run
 	// incremental logs with gap detection) for targets the caller can read.
 	WatchEvents(context.Context, *connect.Request[v1.WatchEventsRequest]) (*connect.ServerStreamForClient[v1.WatchEvent], error)
+	GetNotificationSettings(context.Context, *connect.Request[v1.GetNotificationSettingsRequest]) (*connect.Response[v1.NotificationSettings], error)
+	UpdateNotificationSettings(context.Context, *connect.Request[v1.UpdateNotificationSettingsRequest]) (*connect.Response[v1.NotificationSettings], error)
 }
 
 // NewNotificationServiceClient constructs a client for the gitslice.core.v1.NotificationService
@@ -93,15 +101,29 @@ func NewNotificationServiceClient(httpClient connect.HTTPClient, baseURL string,
 			connect.WithSchema(notificationServiceMethods.ByName("WatchEvents")),
 			connect.WithClientOptions(opts...),
 		),
+		getNotificationSettings: connect.NewClient[v1.GetNotificationSettingsRequest, v1.NotificationSettings](
+			httpClient,
+			baseURL+NotificationServiceGetNotificationSettingsProcedure,
+			connect.WithSchema(notificationServiceMethods.ByName("GetNotificationSettings")),
+			connect.WithClientOptions(opts...),
+		),
+		updateNotificationSettings: connect.NewClient[v1.UpdateNotificationSettingsRequest, v1.NotificationSettings](
+			httpClient,
+			baseURL+NotificationServiceUpdateNotificationSettingsProcedure,
+			connect.WithSchema(notificationServiceMethods.ByName("UpdateNotificationSettings")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // notificationServiceClient implements NotificationServiceClient.
 type notificationServiceClient struct {
-	listNotifications        *connect.Client[v1.ListNotificationsRequest, v1.ListNotificationsResponse]
-	markNotificationRead     *connect.Client[v1.MarkNotificationReadRequest, v1.Notification]
-	markAllNotificationsRead *connect.Client[v1.MarkAllNotificationsReadRequest, v1.MarkAllNotificationsReadResponse]
-	watchEvents              *connect.Client[v1.WatchEventsRequest, v1.WatchEvent]
+	listNotifications          *connect.Client[v1.ListNotificationsRequest, v1.ListNotificationsResponse]
+	markNotificationRead       *connect.Client[v1.MarkNotificationReadRequest, v1.Notification]
+	markAllNotificationsRead   *connect.Client[v1.MarkAllNotificationsReadRequest, v1.MarkAllNotificationsReadResponse]
+	watchEvents                *connect.Client[v1.WatchEventsRequest, v1.WatchEvent]
+	getNotificationSettings    *connect.Client[v1.GetNotificationSettingsRequest, v1.NotificationSettings]
+	updateNotificationSettings *connect.Client[v1.UpdateNotificationSettingsRequest, v1.NotificationSettings]
 }
 
 // ListNotifications calls gitslice.core.v1.NotificationService.ListNotifications.
@@ -124,6 +146,16 @@ func (c *notificationServiceClient) WatchEvents(ctx context.Context, req *connec
 	return c.watchEvents.CallServerStream(ctx, req)
 }
 
+// GetNotificationSettings calls gitslice.core.v1.NotificationService.GetNotificationSettings.
+func (c *notificationServiceClient) GetNotificationSettings(ctx context.Context, req *connect.Request[v1.GetNotificationSettingsRequest]) (*connect.Response[v1.NotificationSettings], error) {
+	return c.getNotificationSettings.CallUnary(ctx, req)
+}
+
+// UpdateNotificationSettings calls gitslice.core.v1.NotificationService.UpdateNotificationSettings.
+func (c *notificationServiceClient) UpdateNotificationSettings(ctx context.Context, req *connect.Request[v1.UpdateNotificationSettingsRequest]) (*connect.Response[v1.NotificationSettings], error) {
+	return c.updateNotificationSettings.CallUnary(ctx, req)
+}
+
 // NotificationServiceHandler is an implementation of the gitslice.core.v1.NotificationService
 // service.
 type NotificationServiceHandler interface {
@@ -134,6 +166,8 @@ type NotificationServiceHandler interface {
 	// changeset transitions, runners, inbox notifications, and multi-run
 	// incremental logs with gap detection) for targets the caller can read.
 	WatchEvents(context.Context, *connect.Request[v1.WatchEventsRequest], *connect.ServerStream[v1.WatchEvent]) error
+	GetNotificationSettings(context.Context, *connect.Request[v1.GetNotificationSettingsRequest]) (*connect.Response[v1.NotificationSettings], error)
+	UpdateNotificationSettings(context.Context, *connect.Request[v1.UpdateNotificationSettingsRequest]) (*connect.Response[v1.NotificationSettings], error)
 }
 
 // NewNotificationServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -167,6 +201,18 @@ func NewNotificationServiceHandler(svc NotificationServiceHandler, opts ...conne
 		connect.WithSchema(notificationServiceMethods.ByName("WatchEvents")),
 		connect.WithHandlerOptions(opts...),
 	)
+	notificationServiceGetNotificationSettingsHandler := connect.NewUnaryHandler(
+		NotificationServiceGetNotificationSettingsProcedure,
+		svc.GetNotificationSettings,
+		connect.WithSchema(notificationServiceMethods.ByName("GetNotificationSettings")),
+		connect.WithHandlerOptions(opts...),
+	)
+	notificationServiceUpdateNotificationSettingsHandler := connect.NewUnaryHandler(
+		NotificationServiceUpdateNotificationSettingsProcedure,
+		svc.UpdateNotificationSettings,
+		connect.WithSchema(notificationServiceMethods.ByName("UpdateNotificationSettings")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/gitslice.core.v1.NotificationService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case NotificationServiceListNotificationsProcedure:
@@ -177,6 +223,10 @@ func NewNotificationServiceHandler(svc NotificationServiceHandler, opts ...conne
 			notificationServiceMarkAllNotificationsReadHandler.ServeHTTP(w, r)
 		case NotificationServiceWatchEventsProcedure:
 			notificationServiceWatchEventsHandler.ServeHTTP(w, r)
+		case NotificationServiceGetNotificationSettingsProcedure:
+			notificationServiceGetNotificationSettingsHandler.ServeHTTP(w, r)
+		case NotificationServiceUpdateNotificationSettingsProcedure:
+			notificationServiceUpdateNotificationSettingsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -200,4 +250,12 @@ func (UnimplementedNotificationServiceHandler) MarkAllNotificationsRead(context.
 
 func (UnimplementedNotificationServiceHandler) WatchEvents(context.Context, *connect.Request[v1.WatchEventsRequest], *connect.ServerStream[v1.WatchEvent]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.NotificationService.WatchEvents is not implemented"))
+}
+
+func (UnimplementedNotificationServiceHandler) GetNotificationSettings(context.Context, *connect.Request[v1.GetNotificationSettingsRequest]) (*connect.Response[v1.NotificationSettings], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.NotificationService.GetNotificationSettings is not implemented"))
+}
+
+func (UnimplementedNotificationServiceHandler) UpdateNotificationSettings(context.Context, *connect.Request[v1.UpdateNotificationSettingsRequest]) (*connect.Response[v1.NotificationSettings], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.NotificationService.UpdateNotificationSettings is not implemented"))
 }

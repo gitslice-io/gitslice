@@ -19,10 +19,12 @@ import (
 const _ = grpc.SupportPackageIsVersion7
 
 const (
-	NotificationService_ListNotifications_FullMethodName        = "/gitslice.core.v1.NotificationService/ListNotifications"
-	NotificationService_MarkNotificationRead_FullMethodName     = "/gitslice.core.v1.NotificationService/MarkNotificationRead"
-	NotificationService_MarkAllNotificationsRead_FullMethodName = "/gitslice.core.v1.NotificationService/MarkAllNotificationsRead"
-	NotificationService_WatchEvents_FullMethodName              = "/gitslice.core.v1.NotificationService/WatchEvents"
+	NotificationService_ListNotifications_FullMethodName          = "/gitslice.core.v1.NotificationService/ListNotifications"
+	NotificationService_MarkNotificationRead_FullMethodName       = "/gitslice.core.v1.NotificationService/MarkNotificationRead"
+	NotificationService_MarkAllNotificationsRead_FullMethodName   = "/gitslice.core.v1.NotificationService/MarkAllNotificationsRead"
+	NotificationService_WatchEvents_FullMethodName                = "/gitslice.core.v1.NotificationService/WatchEvents"
+	NotificationService_GetNotificationSettings_FullMethodName    = "/gitslice.core.v1.NotificationService/GetNotificationSettings"
+	NotificationService_UpdateNotificationSettings_FullMethodName = "/gitslice.core.v1.NotificationService/UpdateNotificationSettings"
 )
 
 // NotificationServiceClient is the client API for NotificationService service.
@@ -36,6 +38,8 @@ type NotificationServiceClient interface {
 	// changeset transitions, runners, inbox notifications, and multi-run
 	// incremental logs with gap detection) for targets the caller can read.
 	WatchEvents(ctx context.Context, in *WatchEventsRequest, opts ...grpc.CallOption) (NotificationService_WatchEventsClient, error)
+	GetNotificationSettings(ctx context.Context, in *GetNotificationSettingsRequest, opts ...grpc.CallOption) (*NotificationSettings, error)
+	UpdateNotificationSettings(ctx context.Context, in *UpdateNotificationSettingsRequest, opts ...grpc.CallOption) (*NotificationSettings, error)
 }
 
 type notificationServiceClient struct {
@@ -105,6 +109,24 @@ func (x *notificationServiceWatchEventsClient) Recv() (*WatchEvent, error) {
 	return m, nil
 }
 
+func (c *notificationServiceClient) GetNotificationSettings(ctx context.Context, in *GetNotificationSettingsRequest, opts ...grpc.CallOption) (*NotificationSettings, error) {
+	out := new(NotificationSettings)
+	err := c.cc.Invoke(ctx, NotificationService_GetNotificationSettings_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *notificationServiceClient) UpdateNotificationSettings(ctx context.Context, in *UpdateNotificationSettingsRequest, opts ...grpc.CallOption) (*NotificationSettings, error) {
+	out := new(NotificationSettings)
+	err := c.cc.Invoke(ctx, NotificationService_UpdateNotificationSettings_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // NotificationServiceServer is the server API for NotificationService service.
 // All implementations should embed UnimplementedNotificationServiceServer
 // for forward compatibility
@@ -116,6 +138,8 @@ type NotificationServiceServer interface {
 	// changeset transitions, runners, inbox notifications, and multi-run
 	// incremental logs with gap detection) for targets the caller can read.
 	WatchEvents(*WatchEventsRequest, NotificationService_WatchEventsServer) error
+	GetNotificationSettings(context.Context, *GetNotificationSettingsRequest) (*NotificationSettings, error)
+	UpdateNotificationSettings(context.Context, *UpdateNotificationSettingsRequest) (*NotificationSettings, error)
 }
 
 // UnimplementedNotificationServiceServer should be embedded to have forward compatible implementations.
@@ -133,6 +157,12 @@ func (UnimplementedNotificationServiceServer) MarkAllNotificationsRead(context.C
 }
 func (UnimplementedNotificationServiceServer) WatchEvents(*WatchEventsRequest, NotificationService_WatchEventsServer) error {
 	return status.Errorf(codes.Unimplemented, "method WatchEvents not implemented")
+}
+func (UnimplementedNotificationServiceServer) GetNotificationSettings(context.Context, *GetNotificationSettingsRequest) (*NotificationSettings, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetNotificationSettings not implemented")
+}
+func (UnimplementedNotificationServiceServer) UpdateNotificationSettings(context.Context, *UpdateNotificationSettingsRequest) (*NotificationSettings, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UpdateNotificationSettings not implemented")
 }
 
 // UnsafeNotificationServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -221,6 +251,42 @@ func (x *notificationServiceWatchEventsServer) Send(m *WatchEvent) error {
 	return x.ServerStream.SendMsg(m)
 }
 
+func _NotificationService_GetNotificationSettings_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetNotificationSettingsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NotificationServiceServer).GetNotificationSettings(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NotificationService_GetNotificationSettings_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NotificationServiceServer).GetNotificationSettings(ctx, req.(*GetNotificationSettingsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _NotificationService_UpdateNotificationSettings_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateNotificationSettingsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NotificationServiceServer).UpdateNotificationSettings(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NotificationService_UpdateNotificationSettings_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NotificationServiceServer).UpdateNotificationSettings(ctx, req.(*UpdateNotificationSettingsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // NotificationService_ServiceDesc is the grpc.ServiceDesc for NotificationService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -239,6 +305,14 @@ var NotificationService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "MarkAllNotificationsRead",
 			Handler:    _NotificationService_MarkAllNotificationsRead_Handler,
+		},
+		{
+			MethodName: "GetNotificationSettings",
+			Handler:    _NotificationService_GetNotificationSettings_Handler,
+		},
+		{
+			MethodName: "UpdateNotificationSettings",
+			Handler:    _NotificationService_UpdateNotificationSettings_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

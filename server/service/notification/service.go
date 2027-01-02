@@ -162,3 +162,58 @@ func (s *Service) MarkAllNotificationsRead(ctx context.Context, _ *corev1.MarkAl
 	}
 	return &corev1.MarkAllNotificationsReadResponse{UpdatedCount: updated}, nil
 }
+
+func notificationSettingsToProto(p storage.NotificationPreferences) *corev1.NotificationSettings {
+	return &corev1.NotificationSettings{
+		AgentComments:      p.AgentComments,
+		AgentReviews:       p.AgentReviews,
+		HumanComments:      p.HumanComments,
+		HumanReviews:       p.HumanReviews,
+		Escalations:        p.Escalations,
+		WorkflowFailures:   p.WorkflowFailures,
+		ChangesetSubmitted: p.ChangesetSubmitted,
+	}
+}
+
+func (s *Service) GetNotificationSettings(ctx context.Context, _ *corev1.GetNotificationSettingsRequest) (*corev1.NotificationSettings, error) {
+	subjectID, err := svckit.RequireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.Notifications == nil {
+		return notificationSettingsToProto(storage.DefaultNotificationPreferences(subjectID)), nil
+	}
+	prefs, err := s.Notifications.GetNotificationPreferences(ctx, subjectID)
+	if err != nil {
+		return nil, svckit.GRPCError(err)
+	}
+	return notificationSettingsToProto(prefs), nil
+}
+
+func (s *Service) UpdateNotificationSettings(ctx context.Context, req *corev1.UpdateNotificationSettingsRequest) (*corev1.NotificationSettings, error) {
+	subjectID, err := svckit.RequireSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.Notifications == nil {
+		return nil, status.Error(codes.Unavailable, "notifications are not enabled on this server")
+	}
+	in := req.GetSettings()
+	if in == nil {
+		return nil, status.Error(codes.InvalidArgument, "settings is required")
+	}
+	updated, err := s.Notifications.UpsertNotificationPreferences(ctx, storage.NotificationPreferences{
+		SubjectID:          subjectID,
+		AgentComments:      in.GetAgentComments(),
+		AgentReviews:       in.GetAgentReviews(),
+		HumanComments:      in.GetHumanComments(),
+		HumanReviews:       in.GetHumanReviews(),
+		Escalations:        in.GetEscalations(),
+		WorkflowFailures:   in.GetWorkflowFailures(),
+		ChangesetSubmitted: in.GetChangesetSubmitted(),
+	})
+	if err != nil {
+		return nil, svckit.GRPCError(err)
+	}
+	return notificationSettingsToProto(updated), nil
+}

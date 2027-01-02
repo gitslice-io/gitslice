@@ -124,6 +124,56 @@ func (s *NotificationStore) MarkAllNotificationsRead(_ context.Context, recipien
 	return updated, nil
 }
 
+func (s *NotificationStore) GetNotificationPreferences(_ context.Context, subjectID string) (storage.NotificationPreferences, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	subjectID = strings.TrimSpace(subjectID)
+	if subjectID == "" {
+		return storage.NotificationPreferences{}, storage.ErrInvalid
+	}
+	if prefs, ok := s.b.notificationPrefs[subjectID]; ok {
+		return prefs, nil
+	}
+	return storage.DefaultNotificationPreferences(subjectID), nil
+}
+
+func (s *NotificationStore) GetNotificationPreferencesByIDs(_ context.Context, subjectIDs []string) (map[string]storage.NotificationPreferences, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	out := make(map[string]storage.NotificationPreferences, len(subjectIDs))
+	for _, raw := range subjectIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if prefs, ok := s.b.notificationPrefs[id]; ok {
+			out[id] = prefs
+		} else {
+			out[id] = storage.DefaultNotificationPreferences(id)
+		}
+	}
+	return out, nil
+}
+
+func (s *NotificationStore) UpsertNotificationPreferences(_ context.Context, prefs storage.NotificationPreferences) (storage.NotificationPreferences, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	prefs.SubjectID = strings.TrimSpace(prefs.SubjectID)
+	if prefs.SubjectID == "" {
+		return storage.NotificationPreferences{}, storage.ErrInvalid
+	}
+	norm, err := storage.NormalizeAndValidateNotificationPreferences(prefs)
+	if err != nil {
+		return storage.NotificationPreferences{}, err
+	}
+	norm.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
+	if s.b.notificationPrefs == nil {
+		s.b.notificationPrefs = make(map[string]storage.NotificationPreferences)
+	}
+	s.b.notificationPrefs[norm.SubjectID] = norm
+	return norm, nil
+}
+
 func cloneNotification(n storage.Notification) storage.Notification {
 	if n.ReadAt != nil {
 		t := *n.ReadAt
