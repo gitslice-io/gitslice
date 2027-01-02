@@ -38,10 +38,17 @@ func NewCSCommand(app clibase.App, opts *clibase.Options, deps Deps) *cobra.Comm
 	csApplyCmd := newCSApplyCommand(app, opts, deps)
 	csAttachConvCmd := newCSAttachConversationCommand(app, opts, deps)
 	csDetachConvCmd := newCSDetachConversationCommand(app, opts, deps)
+	csReviewCmd := newCSReviewCommand(app, opts, deps)
+	csCommentCmd := newCSCommentCommand(app, opts, deps)
+	csThreadCmd := newCSThreadCommand(app, opts, deps)
+	csReviewCtxCmd := newCSReviewContextCommand(app, opts, deps)
+	csApplyReproCmd := newCSApplyReproCommand(app, opts, deps)
+	csLoopCmd := newCSLoopCommand(app, opts, deps)
 
 	clibase.MarkSchemaExcluded(csCreateCmd, csUpdateCmd, csSubmitCmd, csDiffCmd)
 	csCmd.AddCommand(csEditCmd, csApplyCmd, csAttachConvCmd, csDetachConvCmd, collaboratorsCommand(app, opts, deps), handoffCommand(app, opts, deps))
 	csCmd.AddCommand(csCreateCmd, csCaptureCmd, csUpdateCmd, csSubmitCmd, csStatusCmd, csShowCmd, csLinkCmd, csExplainCmd, csVersionsCmd, csDiffCmd, csApproveCmd, csChecksCmd, csCheckCmd, csAllowSecretsCmd, csApproveCICmd, csAbandonCmd, csListCmd)
+	csCmd.AddCommand(csReviewCmd, csCommentCmd, csThreadCmd, csReviewCtxCmd, csApplyReproCmd, csLoopCmd)
 
 	return csCmd
 }

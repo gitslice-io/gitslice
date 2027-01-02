@@ -128,10 +128,21 @@ type bearerTokenCreds struct {
 func (c bearerTokenCreds) GetRequestMetadata(ctx context.Context, _ ...string) (map[string]string, error) {
 	token, _ := ctx.Value(bearerTokenContextKey{}).(string)
 	token = strings.TrimSpace(token)
-	if token == "" {
+	agentModel := strings.TrimSpace(os.Getenv("GS_AGENT_MODEL"))
+	if agentModel == "" {
+		agentModel = strings.TrimSpace(os.Getenv("GITSLICE_AGENT_MODEL"))
+	}
+	if token == "" && agentModel == "" {
 		return nil, nil
 	}
-	return map[string]string{"authorization": "Bearer " + token}, nil
+	md := make(map[string]string, 2)
+	if token != "" {
+		md["authorization"] = "Bearer " + token
+	}
+	if agentModel != "" {
+		md["x-gitslice-agent-model"] = agentModel
+	}
+	return md, nil
 }
 
 func (c bearerTokenCreds) RequireTransportSecurity() bool {
