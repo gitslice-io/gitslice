@@ -30,8 +30,22 @@ func (e *WorkflowEngine) FanOut(ctx context.Context, event storage.Event, entiti
 		return nil
 	}
 	account := strings.TrimSpace(event.AccountID)
+	if account == "" && entities.Slice != nil && entities.Slice.GetRef() != nil {
+		account = strings.TrimSpace(entities.Slice.GetRef().GetAccount())
+	}
 	if account == "" && entities.Changeset != nil && entities.Changeset.GetAuthoringSlice() != nil {
 		account = strings.TrimSpace(entities.Changeset.GetAuthoringSlice().GetAccount())
+	}
+	if account == "" && entities.Issue != nil && entities.Issue.GetSlice() != nil {
+		account = strings.TrimSpace(entities.Issue.GetSlice().GetAccount())
+	}
+	if account == "" && entities.WorkflowRun != nil {
+		account = strings.TrimSpace(entities.WorkflowRun.GetAccount())
+	}
+	if account == "" && event.SliceID != "" && e.stores.Slices != nil {
+		if sl, serr := e.stores.Slices.Get(ctx, event.SliceID); serr == nil && sl != nil && sl.GetRef() != nil {
+			account = strings.TrimSpace(sl.GetRef().GetAccount())
+		}
 	}
 	if account == "" {
 		return nil
@@ -147,6 +161,9 @@ func (e *WorkflowEngine) FanOut(ctx context.Context, event storage.Event, entiti
 	if event.Kind == storage.EventChangesetSubmitted {
 		extraEventKinds = append(extraEventKinds, "push")
 	}
+	if event.Kind == storage.EventIssueCreated {
+		extraEventKinds = append(extraEventKinds, "issue.opened")
+	}
 	if len(extraEventKinds) > 0 {
 		seen := make(map[string]bool, len(defs))
 		for _, d := range defs {
@@ -238,6 +255,9 @@ func triggerEventMatchesKind(triggerEvent, eventKind string) bool {
 		return true
 	}
 	if triggerEvent == "push" && eventKind == storage.EventChangesetSubmitted {
+		return true
+	}
+	if triggerEvent == "issue.opened" && eventKind == storage.EventIssueCreated {
 		return true
 	}
 	return false
