@@ -324,8 +324,10 @@ func selectDiffPatchsetIndexes(cs *corev1.Changeset, scanned []scannedPatchset, 
 // column: the current patchset's submit requirements (or null).
 func changesetRowColumnsFor(d sqldb.Dialect) string {
 	collabExpr := `coalesce((select json_agg(cc.subject_id order by cc.created_at asc, cc.subject_id asc) from changeset_collaborators cc where cc.changeset_id = c.id), '[]'::json)`
+	reqRevExpr := `coalesce(c.requested_reviewers::text, '[]')`
 	if isMySQLDialect(d) {
 		collabExpr = `'[]'`
+		reqRevExpr = `coalesce(cast(c.requested_reviewers as char), '[]')`
 	}
 	return `c.id, c.authoring_account, c.authoring_slice, c.author_subject_id, coalesce(c.original_author_subject_id, ''), c.target_ref,
 			       c.base_commit_id, c.title, coalesce(c.description, ''), c.status, c.affected_paths,
@@ -338,7 +340,8 @@ func changesetRowColumnsFor(d sqldb.Dialect) string {
 			       c.submitted_by_subject_id, c.submitted_controller_subject_id, c.submitted_key_id, c.submitted_daemon_id, c.submitted_conversation_id,
 			       c.created_at, c.updated_at,
 			       ` + collabExpr + `,
-			       exists (select 1 from approvals a where a.changeset_id = c.id)`
+			       exists (select 1 from approvals a where a.changeset_id = c.id),
+			       c.waiting_on, ` + reqRevExpr
 }
 
 func scanChangesetRow(row scanner) (*corev1.Changeset, []byte, bool, error) {
@@ -346,7 +349,7 @@ func scanChangesetRow(row scanner) (*corev1.Changeset, []byte, bool, error) {
 	var account, slice, currentPatchsetID, commitID, pendingPublishID sql.NullString
 	var stackID, parentChangesetID, parentPatchsetID sql.NullString
 	var stackOrder, stackDepth, siblingOrder sql.NullInt64
-	var collaboratorsJSON, submitRequirementsJSON []byte
+	var collaboratorsJSON, requestedReviewersJSON, submitRequirementsJSON []byte
 	var createdAt, updatedAt sql.NullTime
 	var hasApprovals bool
 	var createdAttr, submittedAttr storage.ActorAttribution
@@ -358,6 +361,7 @@ func scanChangesetRow(row scanner) (*corev1.Changeset, []byte, bool, error) {
 		&submittedAttr.ActingSubjectID, &submittedAttr.ControllerSubjectID, &submittedAttr.KeyID, &submittedAttr.DaemonID, &submittedAttr.ConversationID,
 		&createdAt, &updatedAt,
 		&collaboratorsJSON, &hasApprovals,
+		&cs.WaitingOn, &requestedReviewersJSON,
 		&submitRequirementsJSON); err != nil {
 		return nil, nil, false, err
 	}
@@ -374,6 +378,12 @@ func scanChangesetRow(row scanner) (*corev1.Changeset, []byte, bool, error) {
 		}
 		if len(collabs) > 0 {
 			cs.Collaborators = collabs
+		}
+	}
+	if len(requestedReviewersJSON) > 0 {
+		var reviewers []string
+		if err := decodeJSON(requestedReviewersJSON, &reviewers); err == nil && len(reviewers) > 0 {
+			cs.RequestedReviewers = reviewers
 		}
 	}
 	if createdAttr.ActingSubjectID == "" && cs.OriginalAuthor != "" {

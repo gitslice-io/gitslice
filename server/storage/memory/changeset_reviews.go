@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,6 +11,18 @@ import (
 	"gitslice.io/gitslice/server/storage"
 	"google.golang.org/protobuf/proto"
 )
+
+const maxReproPatchBytes = 64 * 1024
+
+func normalizeThreadSeverity(raw string) (string, error) {
+	sev := strings.ToLower(strings.TrimSpace(raw))
+	switch sev {
+	case "", "p0", "p1", "p2", "p3", "nit":
+		return sev, nil
+	default:
+		return "", fmt.Errorf("%w: invalid review thread severity %q", storage.ErrInvalid, raw)
+	}
+}
 
 func (s *ChangesetStore) ListReviewThreads(_ context.Context, changesetID, statusFilter string) ([]*corev1.ReviewThread, error) {
 	s.b.mu.Lock()
@@ -20,7 +33,7 @@ func (s *ChangesetStore) ListReviewThreads(_ context.Context, changesetID, statu
 		return nil, err
 	}
 	statusFilter = strings.ToLower(strings.TrimSpace(statusFilter))
-	if statusFilter != "" && statusFilter != "open" && statusFilter != "resolved" {
+	if statusFilter != "" && statusFilter != "open" && statusFilter != "addressed" && statusFilter != "resolved" {
 		return nil, fmt.Errorf("%w: invalid review thread status %q", storage.ErrInvalid, statusFilter)
 	}
 	var out []*corev1.ReviewThread
@@ -52,6 +65,13 @@ func (s *ChangesetStore) CreateReviewThread(ctx context.Context, in storage.Crea
 	}
 	if body == "" && strings.TrimSpace(in.Suggestion) == "" {
 		return nil, fmt.Errorf("%w: comment body or suggestion is required", storage.ErrInvalid)
+	}
+	severity, err := normalizeThreadSeverity(in.Severity)
+	if err != nil {
+		return nil, err
+	}
+	if len(in.ReproPatch) > maxReproPatchBytes {
+		return nil, fmt.Errorf("%w: repro_patch exceeds %d bytes", storage.ErrInvalid, maxReproPatchBytes)
 	}
 	threadPath := strings.TrimSpace(in.Path)
 	side := strings.ToLower(strings.TrimSpace(in.Side))
@@ -98,6 +118,8 @@ func (s *ChangesetStore) CreateReviewThread(ctx context.Context, in storage.Crea
 		StartLine:          startLine,
 		EndLine:            endLine,
 		Status:             "open",
+		Severity:           severity,
+		ReproPatch:         in.ReproPatch,
 		CreatedBySubjectId: author,
 		CreatedAt:          now,
 		UpdatedAt:          now,
@@ -170,7 +192,7 @@ func (s *ChangesetStore) ReplyReviewThread(ctx context.Context, in storage.Reply
 	return proto.Clone(c).(*corev1.ReviewComment), nil
 }
 
-func (s *ChangesetStore) SetReviewThreadStatus(_ context.Context, changesetID, threadID, status, actorSubjectID string) (*corev1.ReviewThread, error) {
+func (s *ChangesetStore) SetReviewThreadStatus(_ context.Context, changesetID, threadID, status, actorSubjectID, addressedInPatchsetID string) (*corev1.ReviewThread, error) {
 	s.b.mu.Lock()
 	defer s.b.mu.Unlock()
 	var err error
@@ -178,23 +200,37 @@ func (s *ChangesetStore) SetReviewThreadStatus(_ context.Context, changesetID, t
 	if err != nil {
 		return nil, err
 	}
+	cs := s.b.changesets[changesetID]
 	status = strings.ToLower(strings.TrimSpace(status))
-	if status != "open" && status != "resolved" {
-		return nil, fmt.Errorf("%w: status must be open or resolved", storage.ErrInvalid)
+	if status != "open" && status != "addressed" && status != "resolved" {
+		return nil, fmt.Errorf("%w: status must be open, addressed, or resolved", storage.ErrInvalid)
 	}
 	for _, th := range s.b.reviewThreads[changesetID] {
 		if th.Id != strings.TrimSpace(threadID) {
 			continue
 		}
+		prevStatus := th.Status
 		now := time.Now().UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
 		th.Status = status
 		th.UpdatedAt = now
-		if status == "resolved" {
+		switch status {
+		case "resolved":
 			th.ResolvedBySubjectId = strings.TrimSpace(actorSubjectID)
 			th.ResolvedAt = now
-		} else {
+		case "addressed":
 			th.ResolvedBySubjectId = ""
 			th.ResolvedAt = ""
+			psID := strings.TrimSpace(addressedInPatchsetID)
+			if psID == "" && cs != nil {
+				psID = cs.CurrentPatchsetId
+			}
+			th.AddressedInPatchsetId = psID
+		case "open":
+			th.ResolvedBySubjectId = ""
+			th.ResolvedAt = ""
+			if prevStatus == "addressed" || prevStatus == "resolved" {
+				th.ReopenCount++
+			}
 		}
 		return proto.Clone(th).(*corev1.ReviewThread), nil
 	}
@@ -236,7 +272,7 @@ func (s *ChangesetStore) SubmitChangesetReview(ctx context.Context, in storage.S
 	attr := s.b.resolveAttributionLocked(ctx, subjectID)
 
 	if verdict == "approved" {
-		key := changesetID + ":" + patchsetID
+		key := patchsetRequirementKey(changesetID, patchsetID)
 		if s.b.approvals[key] == nil {
 			s.b.approvals[key] = map[string]struct{}{}
 		}
@@ -252,7 +288,7 @@ func (s *ChangesetStore) SubmitChangesetReview(ctx context.Context, in storage.S
 		cs.SubmitBlockedReason = ""
 		delete(s.b.submitBlockedCodes, cs.Id)
 	} else if verdict == "changes_requested" {
-		key := changesetID + ":" + patchsetID
+		key := patchsetRequirementKey(changesetID, patchsetID)
 		delete(s.b.approvals[key], subjectID)
 		filtered := cs.Approvals[:0]
 		for _, app := range cs.Approvals {
@@ -309,7 +345,7 @@ func (s *ChangesetStore) ReviewSummaryCountsByChangesets(_ context.Context, refs
 		var counts storage.ChangesetReviewCounts
 		for _, th := range s.b.reviewThreads[csID] {
 			counts.TotalThreads++
-			if th.Status == "open" {
+			if th.Status != "resolved" {
 				counts.UnresolvedThreads++
 			}
 		}
@@ -333,4 +369,67 @@ func (s *ChangesetStore) ReviewSummaryCountsByChangesets(_ context.Context, refs
 		}
 	}
 	return out, nil
+}
+
+func (s *ChangesetStore) UpsertReviewLoop(_ context.Context, loop storage.ChangesetReviewLoop) (*storage.ChangesetReviewLoop, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	csID, err := s.b.resolveChangesetSelectorLocked(loop.ChangesetID)
+	if err != nil {
+		return nil, err
+	}
+	if s.b.changesets[csID] == nil {
+		return nil, storage.ErrNotFound
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if s.b.reviewLoops == nil {
+		s.b.reviewLoops = make(map[string]storage.ChangesetReviewLoop)
+	}
+	if existing, ok := s.b.reviewLoops[csID]; ok && loop.CreatedAt.IsZero() {
+		loop.CreatedAt = existing.CreatedAt
+	}
+	if loop.CreatedAt.IsZero() {
+		loop.CreatedAt = now
+	}
+	loop.ChangesetID = csID
+	loop.UpdatedAt = now
+	loop.ReviewerWorkflowIDs = slices.Clone(loop.ReviewerWorkflowIDs)
+	s.b.reviewLoops[csID] = loop
+	cp := loop
+	cp.ReviewerWorkflowIDs = slices.Clone(loop.ReviewerWorkflowIDs)
+	return &cp, nil
+}
+
+func (s *ChangesetStore) GetReviewLoop(_ context.Context, changesetID string) (*storage.ChangesetReviewLoop, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	csID, err := s.b.resolveChangesetSelectorLocked(changesetID)
+	if err != nil {
+		return nil, err
+	}
+	loop, ok := s.b.reviewLoops[csID]
+	if !ok {
+		return nil, storage.ErrNotFound
+	}
+	cp := loop
+	cp.ReviewerWorkflowIDs = slices.Clone(loop.ReviewerWorkflowIDs)
+	return &cp, nil
+}
+
+func (s *ChangesetStore) SetChangesetTurnState(_ context.Context, changesetID, waitingOn string, requestedReviewers []string) error {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	csID, err := s.b.resolveChangesetSelectorLocked(changesetID)
+	if err != nil {
+		return err
+	}
+	cs := s.b.changesets[csID]
+	if cs == nil {
+		return storage.ErrNotFound
+	}
+	cs.WaitingOn = strings.TrimSpace(waitingOn)
+	if requestedReviewers != nil {
+		cs.RequestedReviewers = slices.Clone(requestedReviewers)
+	}
+	return nil
 }

@@ -320,6 +320,7 @@ func TestReadReplicaOffloading(t *testing.T) {
 				"", "", "", "", "",
 				now, now,
 				[]byte(`[]`), false,
+				"", []byte(`[]`),
 				nil,
 			}
 		}
@@ -335,7 +336,7 @@ func TestReadReplicaOffloading(t *testing.T) {
 				}, true
 			case strings.Contains(query, "from changesets c"):
 				return &replicaFakeRows{
-					cols: make([]string, 39),
+					cols: make([]string, 41),
 					rows: [][]driver.Value{changesetRow("cs_1")},
 				}, true
 			default:
@@ -361,7 +362,7 @@ func TestReadReplicaOffloading(t *testing.T) {
 			}
 			if strings.Contains(query, "from changesets c") {
 				return &replicaFakeRows{
-					cols: make([]string, 39),
+					cols: make([]string, 41),
 					rows: [][]driver.Value{changesetRow("cs_1")},
 				}, true
 			}
@@ -380,7 +381,7 @@ func TestReadReplicaOffloading(t *testing.T) {
 		replica.setHandler(func(query string, _ []driver.Value) (driver.Rows, bool) {
 			if strings.Contains(query, "from changesets c") {
 				return &replicaFakeRows{
-					cols: make([]string, 39),
+					cols: make([]string, 41),
 					rows: [][]driver.Value{changesetRow("cs_1")},
 				}, true
 			}
@@ -405,8 +406,8 @@ func TestReadReplicaOffloading(t *testing.T) {
 		replica.setHandler(func(query string, _ []driver.Value) (driver.Rows, bool) {
 			if strings.Contains(query, "from changeset_review_threads") {
 				return &replicaFakeRows{
-					cols: []string{"id", "changeset_id", "patchset_id", "path", "side", "start_line", "end_line", "status", "resolved_by", "resolved_at", "created_by", "created_at", "updated_at"},
-					rows: [][]driver.Value{{"thr_1", "cs_1", "ps_1", "/a.go", "new", int32(1), int32(1), "open", "", nil, "alice", now, now}},
+					cols: []string{"id", "changeset_id", "patchset_id", "path", "side", "start_line", "end_line", "status", "resolved_by", "resolved_at", "created_by", "created_at", "updated_at", "severity", "addressed_in_patchset_id", "reopen_count", "repro_patch"},
+					rows: [][]driver.Value{{"thr_1", "cs_1", "ps_1", "/a.go", "new", int32(1), int32(1), "open", "", nil, "alice", now, now, "p1", "", int32(0), ""}},
 				}, true
 			}
 			return &replicaFakeRows{}, true

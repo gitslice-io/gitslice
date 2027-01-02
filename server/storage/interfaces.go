@@ -114,6 +114,8 @@ type CreateReviewThreadInput struct {
 	AuthorSubjectID string
 	Body            string
 	Suggestion      string
+	Severity        string
+	ReproPatch      string
 }
 
 type ReplyReviewThreadInput struct {
@@ -143,16 +145,35 @@ type ChangesetReviewCounts struct {
 	ChangesRequested  int32
 }
 
-// ChangesetReviewStore persists inline/general review threads, comments, and
-// formal review verdicts (approved, changes_requested, commented).
+// ChangesetReviewLoop persists autonomous multi-agent review loop state for a changeset.
+type ChangesetReviewLoop struct {
+	ChangesetID            string
+	Status                 string // active | paused | converged | escalated | stopped
+	Round                  int32
+	MaxRounds              int32
+	SeverityGate           string // p0 | p1 | p2 | all
+	LastReviewedPatchsetID string
+	AuthorWorkflowID       string
+	ReviewerWorkflowIDs    []string
+	EscalationReason       string
+	StartedBySubjectID     string
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
+}
+
+// ChangesetReviewStore persists inline/general review threads, comments,
+// formal review verdicts, turn-taking state, and autonomous review loops.
 type ChangesetReviewStore interface {
 	ListReviewThreads(ctx context.Context, changesetID, status string) ([]*corev1.ReviewThread, error)
 	CreateReviewThread(ctx context.Context, in CreateReviewThreadInput) (*corev1.ReviewThread, error)
 	ReplyReviewThread(ctx context.Context, in ReplyReviewThreadInput) (*corev1.ReviewComment, error)
-	SetReviewThreadStatus(ctx context.Context, changesetID, threadID, status, actorSubjectID string) (*corev1.ReviewThread, error)
+	SetReviewThreadStatus(ctx context.Context, changesetID, threadID, status, actorSubjectID, addressedInPatchsetID string) (*corev1.ReviewThread, error)
 	SubmitChangesetReview(ctx context.Context, in SubmitReviewInput) (*corev1.ChangesetReview, error)
 	ListChangesetReviews(ctx context.Context, changesetID string) ([]*corev1.ChangesetReview, error)
 	ReviewSummaryCountsByChangesets(ctx context.Context, refs []ChangesetPatchsetRef) (map[string]ChangesetReviewCounts, error)
+	UpsertReviewLoop(ctx context.Context, loop ChangesetReviewLoop) (*ChangesetReviewLoop, error)
+	GetReviewLoop(ctx context.Context, changesetID string) (*ChangesetReviewLoop, error)
+	SetChangesetTurnState(ctx context.Context, changesetID, waitingOn string, requestedReviewers []string) error
 }
 
 // DiffChangesetLoader is optionally implemented by ChangesetStore backends to

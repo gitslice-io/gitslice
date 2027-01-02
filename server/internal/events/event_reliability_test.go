@@ -78,7 +78,7 @@ func TestWrapChangesetsEmitsApprovedReviewAndExternalSubmit(t *testing.T) {
 	}
 	emitter.events = nil
 
-	// Commented review must NOT emit changeset.approved.
+	// Commented review must emit changeset.reviewed (verdict=commented) and MUST NOT emit changeset.approved.
 	if _, err := wrapped.SubmitChangesetReview(ctx, storage.SubmitReviewInput{
 		ChangesetID: cs.GetId(),
 		SubjectID:   "user_bob",
@@ -87,11 +87,12 @@ func TestWrapChangesetsEmitsApprovedReviewAndExternalSubmit(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SubmitChangesetReview(commented): %v", err)
 	}
-	if len(emitter.events) != 0 {
-		t.Fatalf("commented review emitted unexpected events: %+v", emitter.events)
+	if len(emitter.events) != 1 || emitter.events[0].Kind != storage.EventChangesetReviewed || emitter.events[0].ChangesetID != cs.GetId() {
+		t.Fatalf("commented review events = %+v, want [changeset.reviewed]", emitter.events)
 	}
 
-	// Approved review MUST emit changeset.approved.
+	// Approved review MUST emit changeset.reviewed and changeset.approved.
+	emitter.events = nil
 	if _, err := wrapped.SubmitChangesetReview(ctx, storage.SubmitReviewInput{
 		ChangesetID: cs.GetId(),
 		SubjectID:   "user_bob",
@@ -100,8 +101,21 @@ func TestWrapChangesetsEmitsApprovedReviewAndExternalSubmit(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SubmitChangesetReview(approved): %v", err)
 	}
-	if len(emitter.events) != 1 || emitter.events[0].Kind != storage.EventChangesetApproved || emitter.events[0].ChangesetID != cs.GetId() {
-		t.Fatalf("approved review events = %+v, want [changeset.approved]", emitter.events)
+	sawReviewed := false
+	sawApproved := false
+	for _, ev := range emitter.events {
+		if ev.ChangesetID != cs.GetId() {
+			continue
+		}
+		if ev.Kind == storage.EventChangesetReviewed {
+			sawReviewed = true
+		}
+		if ev.Kind == storage.EventChangesetApproved {
+			sawApproved = true
+		}
+	}
+	if len(emitter.events) != 2 || !sawReviewed || !sawApproved {
+		t.Fatalf("approved review events = %+v, want [changeset.reviewed, changeset.approved]", emitter.events)
 	}
 
 	// MarkSubmittedFromExternal MUST emit changeset.submitted once on transition.

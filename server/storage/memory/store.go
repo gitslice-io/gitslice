@@ -113,6 +113,7 @@ type backend struct {
 	patchsetConversations map[string]storage.PatchsetConversationRecord
 	reviewThreads         map[string][]*corev1.ReviewThread
 	changesetReviews      map[string][]*corev1.ChangesetReview
+	reviewLoops           map[string]storage.ChangesetReviewLoop
 	notificationPrefs     map[string]storage.NotificationPreferences
 	submitBlockedCodes    map[string]storage.SubmitBlockCode
 	stacks                map[string]*corev1.ChangesetStack

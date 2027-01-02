@@ -58,6 +58,12 @@ service ChangesetService {
   rpc SetReviewThreadStatus(SetReviewThreadStatusRequest) returns (ReviewThread);
   rpc SubmitChangesetReview(SubmitChangesetReviewRequest) returns (ChangesetReview);
   rpc ListChangesetReviews(ListChangesetReviewsRequest) returns (ListChangesetReviewsResponse);
+  rpc GetChangesetReviewContext(GetChangesetReviewContextRequest) returns (ChangesetReviewContext);
+  // Autonomous multi-agent review loop coordination.
+  rpc StartReviewLoop(StartReviewLoopRequest) returns (ChangesetReviewLoop);
+  rpc PauseReviewLoop(PauseReviewLoopRequest) returns (ChangesetReviewLoop);
+  rpc ResumeReviewLoop(ResumeReviewLoopRequest) returns (ChangesetReviewLoop);
+  rpc GetReviewLoop(GetReviewLoopRequest) returns (ChangesetReviewLoop);
 }
 
 // ChangesetStackService manages ordered stacks of dependent changesets.
@@ -129,6 +135,12 @@ message Changeset {
   int32 review_thread_count = 40;
   // Total number of formal reviews submitted on this changeset.
   int32 review_count = 41;
+  // Current turn-taking holder: "", "author", "reviewer", "ci", or "human".
+  string waiting_on = 42;
+  // Usernames or workflow handles requested to review the current patchset.
+  repeated string requested_reviewers = 43;
+  // Active or historical autonomous review loop state, when configured.
+  ChangesetReviewLoop review_loop = 44;
 }
 
 message ChangesetLinkedIssue {
@@ -832,7 +844,7 @@ message ReviewThread {
   string side = 5;
   int32 start_line = 6;
   int32 end_line = 7;
-  // "open" or "resolved".
+  // "open", "addressed", or "resolved".
   string status = 8;
   string resolved_by_subject_id = 9;
   string resolved_by_username = 10;
@@ -842,6 +854,14 @@ message ReviewThread {
   string created_at = 14;
   string updated_at = 15;
   repeated ReviewComment comments = 16;
+  // Optional severity: "", "p0", "p1", "p2", "p3", or "nit".
+  string severity = 17;
+  // Patchset ID where the author marked this thread addressed.
+  string addressed_in_patchset_id = 18;
+  // Number of times this thread was reopened after being addressed/resolved.
+  int32 reopen_count = 19;
+  // Optional unified diff of a failing repro test (max 64 KiB).
+  string repro_patch = 20;
 }
 
 message ChangesetReview {
@@ -859,7 +879,7 @@ message ChangesetReview {
 
 message ListReviewThreadsRequest {
   string changeset_id = 1;
-  // Optional filter: "open", "resolved", or "" for all.
+  // Optional filter: "open", "addressed", "resolved", or "" for all.
   string status = 2;
 }
 
@@ -881,6 +901,10 @@ message CreateReviewThreadRequest {
   string body = 7;
   // Optional suggested replacement code block for inline threads.
   string suggestion = 8;
+  // Optional severity: "", "p0", "p1", "p2", "p3", or "nit".
+  string severity = 9;
+  // Optional unified diff of a failing repro test (max 64 KiB).
+  string repro_patch = 10;
 }
 
 message ReplyReviewThreadRequest {
@@ -893,8 +917,10 @@ message ReplyReviewThreadRequest {
 message SetReviewThreadStatusRequest {
   string changeset_id = 1;
   string thread_id = 2;
-  // "open" or "resolved".
+  // "open", "addressed", or "resolved".
   string status = 3;
+  // Optional patchset ID when marking status="addressed" (defaults to current patchset).
+  string addressed_in_patchset_id = 4;
 }
 
 message SubmitChangesetReviewRequest {
@@ -911,4 +937,79 @@ message ListChangesetReviewsRequest {
 
 message ListChangesetReviewsResponse {
   repeated ChangesetReview reviews = 1;
+}
+
+message ReviewThreadSummary {
+  string id = 1;
+  string path = 2;
+  string side = 3;
+  int32 start_line = 4;
+  int32 end_line = 5;
+  string status = 6;
+  string severity = 7;
+  string summary = 8;
+  string resolved_by_username = 9;
+  int32 reopen_count = 10;
+}
+
+message GetChangesetReviewContextRequest {
+  string changeset_id = 1;
+  // Optional explicit starting patchset ID or number; defaults to the caller's
+  // last reviewed patchset (or the review loop's last_reviewed_patchset_id).
+  string from_patchset_id = 2;
+}
+
+message ChangesetReviewContext {
+  string changeset_id = 1;
+  string from_patchset_id = 2;
+  string to_patchset_id = 3;
+  repeated ReviewThread open_threads = 4;
+  repeated ReviewThread addressed_threads = 5;
+  repeated ReviewThreadSummary resolved_thread_summaries = 6;
+  ChangesetReviewLoop review_loop = 7;
+  string waiting_on = 8;
+}
+
+message ChangesetReviewLoop {
+  string changeset_id = 1;
+  // "active", "paused", "converged", "escalated", or "stopped".
+  string status = 2;
+  int32 round = 3;
+  int32 max_rounds = 4;
+  // "p0", "p1" (default), "p2", or "all".
+  string severity_gate = 5;
+  string last_reviewed_patchset_id = 6;
+  string author_workflow_id = 7;
+  repeated string reviewer_workflow_ids = 8;
+  // Escalation reason: "", "converged", "disagreement", "max_rounds",
+  // "agent_blocked", or "human_takeover".
+  string escalation_reason = 9;
+  string started_by_subject_id = 10;
+  string started_by_username = 11;
+  string created_at = 12;
+  string updated_at = 13;
+  string waiting_on = 14;
+}
+
+message StartReviewLoopRequest {
+  string changeset_id = 1;
+  string author_workflow_id = 2;
+  repeated string reviewer_workflow_ids = 3;
+  int32 max_rounds = 4;
+  string severity_gate = 5;
+}
+
+message PauseReviewLoopRequest {
+  string changeset_id = 1;
+  string reason = 2;
+}
+
+message ResumeReviewLoopRequest {
+  string changeset_id = 1;
+  // Optional extra rounds to add to max_rounds when resuming an escalated loop.
+  int32 add_rounds = 2;
+}
+
+message GetReviewLoopRequest {
+  string changeset_id = 1;
 }

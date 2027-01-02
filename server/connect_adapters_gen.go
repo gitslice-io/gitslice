@@ -372,6 +372,26 @@ func (a connectChangesetServiceAdapter) ListChangesetReviews(ctx context.Context
 	return connectResponse(a.svc.ListChangesetReviews(ctx, req.Msg))
 }
 
+func (a connectChangesetServiceAdapter) GetChangesetReviewContext(ctx context.Context, req *connect.Request[corev1.GetChangesetReviewContextRequest]) (*connect.Response[corev1.ChangesetReviewContext], error) {
+	return connectResponse(a.svc.GetChangesetReviewContext(ctx, req.Msg))
+}
+
+func (a connectChangesetServiceAdapter) StartReviewLoop(ctx context.Context, req *connect.Request[corev1.StartReviewLoopRequest]) (*connect.Response[corev1.ChangesetReviewLoop], error) {
+	return connectResponse(a.svc.StartReviewLoop(ctx, req.Msg))
+}
+
+func (a connectChangesetServiceAdapter) PauseReviewLoop(ctx context.Context, req *connect.Request[corev1.PauseReviewLoopRequest]) (*connect.Response[corev1.ChangesetReviewLoop], error) {
+	return connectResponse(a.svc.PauseReviewLoop(ctx, req.Msg))
+}
+
+func (a connectChangesetServiceAdapter) ResumeReviewLoop(ctx context.Context, req *connect.Request[corev1.ResumeReviewLoopRequest]) (*connect.Response[corev1.ChangesetReviewLoop], error) {
+	return connectResponse(a.svc.ResumeReviewLoop(ctx, req.Msg))
+}
+
+func (a connectChangesetServiceAdapter) GetReviewLoop(ctx context.Context, req *connect.Request[corev1.GetReviewLoopRequest]) (*connect.Response[corev1.ChangesetReviewLoop], error) {
+	return connectResponse(a.svc.GetReviewLoop(ctx, req.Msg))
+}
+
 type connectChangesetStackServiceAdapter struct {
 	svc *service.ChangesetStackService
 }

@@ -241,8 +241,8 @@ func (s *watchChangesetStore) ReplyReviewThread(ctx context.Context, in storage.
 	return res, err
 }
 
-func (s *watchChangesetStore) SetReviewThreadStatus(ctx context.Context, changesetID, threadID, status, actorSubjectID string) (*corev1.ReviewThread, error) {
-	res, err := s.ChangesetStore.SetReviewThreadStatus(ctx, changesetID, threadID, status, actorSubjectID)
+func (s *watchChangesetStore) SetReviewThreadStatus(ctx context.Context, changesetID, threadID, status, actorSubjectID, addressedInPatchsetID string) (*corev1.ReviewThread, error) {
+	res, err := s.ChangesetStore.SetReviewThreadStatus(ctx, changesetID, threadID, status, actorSubjectID, addressedInPatchsetID)
 	if err == nil {
 		s.hub.NotifyChangeset(ctx, changesetID, "review.updated")
 	}
@@ -255,6 +255,22 @@ func (s *watchChangesetStore) SubmitChangesetReview(ctx context.Context, in stor
 		s.hub.NotifyChangeset(ctx, in.ChangesetID, "review.updated")
 	}
 	return res, err
+}
+
+func (s *watchChangesetStore) UpsertReviewLoop(ctx context.Context, loop storage.ChangesetReviewLoop) (*storage.ChangesetReviewLoop, error) {
+	res, err := s.ChangesetStore.UpsertReviewLoop(ctx, loop)
+	if err == nil {
+		s.hub.NotifyChangeset(ctx, loop.ChangesetID, "changeset.updated")
+	}
+	return res, err
+}
+
+func (s *watchChangesetStore) SetChangesetTurnState(ctx context.Context, changesetID, waitingOn string, requestedReviewers []string) error {
+	err := s.ChangesetStore.SetChangesetTurnState(ctx, changesetID, waitingOn, requestedReviewers)
+	if err == nil {
+		s.hub.NotifyChangeset(ctx, changesetID, "changeset.updated")
+	}
+	return err
 }
 
 func (s *watchChangesetStore) Submit(ctx context.Context, changesetID, expectedCurrentPatchsetID string) (*corev1.SubmitChangesetResponse, error) {

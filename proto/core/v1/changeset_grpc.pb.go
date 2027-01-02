@@ -46,6 +46,11 @@ const (
 	ChangesetService_SetReviewThreadStatus_FullMethodName       = "/gitslice.core.v1.ChangesetService/SetReviewThreadStatus"
 	ChangesetService_SubmitChangesetReview_FullMethodName       = "/gitslice.core.v1.ChangesetService/SubmitChangesetReview"
 	ChangesetService_ListChangesetReviews_FullMethodName        = "/gitslice.core.v1.ChangesetService/ListChangesetReviews"
+	ChangesetService_GetChangesetReviewContext_FullMethodName   = "/gitslice.core.v1.ChangesetService/GetChangesetReviewContext"
+	ChangesetService_StartReviewLoop_FullMethodName             = "/gitslice.core.v1.ChangesetService/StartReviewLoop"
+	ChangesetService_PauseReviewLoop_FullMethodName             = "/gitslice.core.v1.ChangesetService/PauseReviewLoop"
+	ChangesetService_ResumeReviewLoop_FullMethodName            = "/gitslice.core.v1.ChangesetService/ResumeReviewLoop"
+	ChangesetService_GetReviewLoop_FullMethodName               = "/gitslice.core.v1.ChangesetService/GetReviewLoop"
 )
 
 // ChangesetServiceClient is the client API for ChangesetService service.
@@ -101,6 +106,12 @@ type ChangesetServiceClient interface {
 	SetReviewThreadStatus(ctx context.Context, in *SetReviewThreadStatusRequest, opts ...grpc.CallOption) (*ReviewThread, error)
 	SubmitChangesetReview(ctx context.Context, in *SubmitChangesetReviewRequest, opts ...grpc.CallOption) (*ChangesetReview, error)
 	ListChangesetReviews(ctx context.Context, in *ListChangesetReviewsRequest, opts ...grpc.CallOption) (*ListChangesetReviewsResponse, error)
+	GetChangesetReviewContext(ctx context.Context, in *GetChangesetReviewContextRequest, opts ...grpc.CallOption) (*ChangesetReviewContext, error)
+	// Autonomous multi-agent review loop coordination.
+	StartReviewLoop(ctx context.Context, in *StartReviewLoopRequest, opts ...grpc.CallOption) (*ChangesetReviewLoop, error)
+	PauseReviewLoop(ctx context.Context, in *PauseReviewLoopRequest, opts ...grpc.CallOption) (*ChangesetReviewLoop, error)
+	ResumeReviewLoop(ctx context.Context, in *ResumeReviewLoopRequest, opts ...grpc.CallOption) (*ChangesetReviewLoop, error)
+	GetReviewLoop(ctx context.Context, in *GetReviewLoopRequest, opts ...grpc.CallOption) (*ChangesetReviewLoop, error)
 }
 
 type changesetServiceClient struct {
@@ -354,6 +365,51 @@ func (c *changesetServiceClient) ListChangesetReviews(ctx context.Context, in *L
 	return out, nil
 }
 
+func (c *changesetServiceClient) GetChangesetReviewContext(ctx context.Context, in *GetChangesetReviewContextRequest, opts ...grpc.CallOption) (*ChangesetReviewContext, error) {
+	out := new(ChangesetReviewContext)
+	err := c.cc.Invoke(ctx, ChangesetService_GetChangesetReviewContext_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *changesetServiceClient) StartReviewLoop(ctx context.Context, in *StartReviewLoopRequest, opts ...grpc.CallOption) (*ChangesetReviewLoop, error) {
+	out := new(ChangesetReviewLoop)
+	err := c.cc.Invoke(ctx, ChangesetService_StartReviewLoop_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *changesetServiceClient) PauseReviewLoop(ctx context.Context, in *PauseReviewLoopRequest, opts ...grpc.CallOption) (*ChangesetReviewLoop, error) {
+	out := new(ChangesetReviewLoop)
+	err := c.cc.Invoke(ctx, ChangesetService_PauseReviewLoop_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *changesetServiceClient) ResumeReviewLoop(ctx context.Context, in *ResumeReviewLoopRequest, opts ...grpc.CallOption) (*ChangesetReviewLoop, error) {
+	out := new(ChangesetReviewLoop)
+	err := c.cc.Invoke(ctx, ChangesetService_ResumeReviewLoop_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *changesetServiceClient) GetReviewLoop(ctx context.Context, in *GetReviewLoopRequest, opts ...grpc.CallOption) (*ChangesetReviewLoop, error) {
+	out := new(ChangesetReviewLoop)
+	err := c.cc.Invoke(ctx, ChangesetService_GetReviewLoop_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ChangesetServiceServer is the server API for ChangesetService service.
 // All implementations should embed UnimplementedChangesetServiceServer
 // for forward compatibility
@@ -407,6 +463,12 @@ type ChangesetServiceServer interface {
 	SetReviewThreadStatus(context.Context, *SetReviewThreadStatusRequest) (*ReviewThread, error)
 	SubmitChangesetReview(context.Context, *SubmitChangesetReviewRequest) (*ChangesetReview, error)
 	ListChangesetReviews(context.Context, *ListChangesetReviewsRequest) (*ListChangesetReviewsResponse, error)
+	GetChangesetReviewContext(context.Context, *GetChangesetReviewContextRequest) (*ChangesetReviewContext, error)
+	// Autonomous multi-agent review loop coordination.
+	StartReviewLoop(context.Context, *StartReviewLoopRequest) (*ChangesetReviewLoop, error)
+	PauseReviewLoop(context.Context, *PauseReviewLoopRequest) (*ChangesetReviewLoop, error)
+	ResumeReviewLoop(context.Context, *ResumeReviewLoopRequest) (*ChangesetReviewLoop, error)
+	GetReviewLoop(context.Context, *GetReviewLoopRequest) (*ChangesetReviewLoop, error)
 }
 
 // UnimplementedChangesetServiceServer should be embedded to have forward compatible implementations.
@@ -493,6 +555,21 @@ func (UnimplementedChangesetServiceServer) SubmitChangesetReview(context.Context
 }
 func (UnimplementedChangesetServiceServer) ListChangesetReviews(context.Context, *ListChangesetReviewsRequest) (*ListChangesetReviewsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListChangesetReviews not implemented")
+}
+func (UnimplementedChangesetServiceServer) GetChangesetReviewContext(context.Context, *GetChangesetReviewContextRequest) (*ChangesetReviewContext, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetChangesetReviewContext not implemented")
+}
+func (UnimplementedChangesetServiceServer) StartReviewLoop(context.Context, *StartReviewLoopRequest) (*ChangesetReviewLoop, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartReviewLoop not implemented")
+}
+func (UnimplementedChangesetServiceServer) PauseReviewLoop(context.Context, *PauseReviewLoopRequest) (*ChangesetReviewLoop, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PauseReviewLoop not implemented")
+}
+func (UnimplementedChangesetServiceServer) ResumeReviewLoop(context.Context, *ResumeReviewLoopRequest) (*ChangesetReviewLoop, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ResumeReviewLoop not implemented")
+}
+func (UnimplementedChangesetServiceServer) GetReviewLoop(context.Context, *GetReviewLoopRequest) (*ChangesetReviewLoop, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetReviewLoop not implemented")
 }
 
 // UnsafeChangesetServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -992,6 +1069,96 @@ func _ChangesetService_ListChangesetReviews_Handler(srv interface{}, ctx context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ChangesetService_GetChangesetReviewContext_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetChangesetReviewContextRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).GetChangesetReviewContext(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_GetChangesetReviewContext_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).GetChangesetReviewContext(ctx, req.(*GetChangesetReviewContextRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ChangesetService_StartReviewLoop_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartReviewLoopRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).StartReviewLoop(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_StartReviewLoop_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).StartReviewLoop(ctx, req.(*StartReviewLoopRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ChangesetService_PauseReviewLoop_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PauseReviewLoopRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).PauseReviewLoop(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_PauseReviewLoop_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).PauseReviewLoop(ctx, req.(*PauseReviewLoopRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ChangesetService_ResumeReviewLoop_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResumeReviewLoopRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).ResumeReviewLoop(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_ResumeReviewLoop_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).ResumeReviewLoop(ctx, req.(*ResumeReviewLoopRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ChangesetService_GetReviewLoop_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetReviewLoopRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ChangesetServiceServer).GetReviewLoop(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ChangesetService_GetReviewLoop_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ChangesetServiceServer).GetReviewLoop(ctx, req.(*GetReviewLoopRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ChangesetService_ServiceDesc is the grpc.ServiceDesc for ChangesetService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1106,6 +1273,26 @@ var ChangesetService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListChangesetReviews",
 			Handler:    _ChangesetService_ListChangesetReviews_Handler,
+		},
+		{
+			MethodName: "GetChangesetReviewContext",
+			Handler:    _ChangesetService_GetChangesetReviewContext_Handler,
+		},
+		{
+			MethodName: "StartReviewLoop",
+			Handler:    _ChangesetService_StartReviewLoop_Handler,
+		},
+		{
+			MethodName: "PauseReviewLoop",
+			Handler:    _ChangesetService_PauseReviewLoop_Handler,
+		},
+		{
+			MethodName: "ResumeReviewLoop",
+			Handler:    _ChangesetService_ResumeReviewLoop_Handler,
+		},
+		{
+			MethodName: "GetReviewLoop",
+			Handler:    _ChangesetService_GetReviewLoop_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

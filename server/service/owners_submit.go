@@ -966,12 +966,23 @@ func severityMeetsGate(severity, gate string) bool {
 }
 
 func (s *ChangesetService) countUnresolvedBlockingThreads(ctx context.Context, changesetID, severityGate string) (int32, error) {
-	// Enforced once ReviewThread.severity lands in the stacked review-loop changeset.
-	_ = ctx
-	_ = changesetID
-	_ = severityGate
-	_ = severityMeetsGate
-	return 0, nil
+	if s.Changesets == nil {
+		return 0, nil
+	}
+	threads, err := s.Changesets.ListReviewThreads(ctx, changesetID, "")
+	if err != nil {
+		return 0, grpcError(err)
+	}
+	var count int32
+	for _, th := range threads {
+		if th == nil || strings.EqualFold(th.GetStatus(), "resolved") {
+			continue
+		}
+		if severityMeetsGate(th.GetSeverity(), severityGate) {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func (s *ChangesetService) countChangesRequestedOnPatchset(ctx context.Context, changesetID, patchsetID string) (int32, error) {

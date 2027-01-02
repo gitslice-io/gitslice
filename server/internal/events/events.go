@@ -10,12 +10,42 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 	"gitslice.io/gitslice/server/authctx"
 	"gitslice.io/gitslice/server/storage"
 )
+
+var eventMentionRe = regexp.MustCompile(`(^|[^a-zA-Z0-9_./-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})\b`)
+
+func extractMentionHandles(text string) []string {
+	matches := eventMentionRe.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(matches))
+	var out []string
+	for _, m := range matches {
+		if len(m) < 6 {
+			continue
+		}
+		if m[5] < len(text) && text[m[5]] == '/' {
+			continue
+		}
+		h := strings.ToLower(strings.TrimSpace(text[m[4]:m[5]]))
+		if h == "" {
+			continue
+		}
+		if _, dup := seen[h]; dup {
+			continue
+		}
+		seen[h] = struct{}{}
+		out = append(out, h)
+	}
+	return out
+}
 
 // Emitter records an event for delivery. Flush delivers events that were
 // recorded elsewhere, such as in a store's transaction.
@@ -163,13 +193,87 @@ func (s *changesetStore) Approve(ctx context.Context, changesetID, subjectID str
 	return res, err
 }
 
+func workflowRunIDFromCtx(ctx context.Context) string {
+	if p, ok := authctx.PrincipalFrom(ctx); ok {
+		const prefix = "workflow:"
+		if strings.HasPrefix(p.Purpose, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(p.Purpose, prefix))
+		}
+	}
+	return ""
+}
+
+func (s *changesetStore) CreateReviewThread(ctx context.Context, in storage.CreateReviewThreadInput) (*corev1.ReviewThread, error) {
+	th, err := s.ChangesetStore.CreateReviewThread(ctx, in)
+	if err == nil && th != nil {
+		commentID := ""
+		if len(th.GetComments()) > 0 {
+			commentID = th.GetComments()[0].GetId()
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"thread_id":           th.GetId(),
+			"comment_id":          commentID,
+			"path":                th.GetPath(),
+			"severity":            th.GetSeverity(),
+			"mentioned_usernames": extractMentionHandles(in.Body),
+			"workflow_run_id":     workflowRunIDFromCtx(ctx),
+		})
+		s.emitter.Emit(ctx, storage.Event{
+			Kind:           storage.EventChangesetCommented,
+			ChangesetID:    in.ChangesetID,
+			PatchsetID:     th.GetPatchsetId(),
+			ActorSubjectID: actor(ctx, in.AuthorSubjectID),
+			Data:           string(payload),
+		})
+	}
+	return th, err
+}
+
+func (s *changesetStore) ReplyReviewThread(ctx context.Context, in storage.ReplyReviewThreadInput) (*corev1.ReviewComment, error) {
+	c, err := s.ChangesetStore.ReplyReviewThread(ctx, in)
+	if err == nil && c != nil {
+		payload, _ := json.Marshal(map[string]any{
+			"thread_id":           in.ThreadID,
+			"comment_id":          c.GetId(),
+			"mentioned_usernames": extractMentionHandles(in.Body),
+			"workflow_run_id":     workflowRunIDFromCtx(ctx),
+		})
+		s.emitter.Emit(ctx, storage.Event{
+			Kind:           storage.EventChangesetCommented,
+			ChangesetID:    in.ChangesetID,
+			ActorSubjectID: actor(ctx, in.AuthorSubjectID),
+			Data:           string(payload),
+		})
+	}
+	return c, err
+}
+
 func (s *changesetStore) SubmitChangesetReview(ctx context.Context, in storage.SubmitReviewInput) (*corev1.ChangesetReview, error) {
 	rev, err := s.ChangesetStore.SubmitChangesetReview(ctx, in)
-	if err == nil && strings.EqualFold(strings.TrimSpace(in.Verdict), "approved") {
+	if err == nil && rev != nil {
+		verdict := strings.ToLower(strings.TrimSpace(in.Verdict))
+		if verdict == "approved" {
+			s.emitter.Emit(ctx, storage.Event{
+				Kind:           storage.EventChangesetApproved,
+				ChangesetID:    in.ChangesetID,
+				PatchsetID:     rev.GetPatchsetId(),
+				ActorSubjectID: actor(ctx, in.SubjectID),
+			})
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"review_id":           rev.GetId(),
+			"verdict":             verdict,
+			"model":               rev.GetAttribution().GetModel(),
+			"model_family":        rev.GetAttribution().GetModelFamily(),
+			"mentioned_usernames": extractMentionHandles(in.Body),
+			"workflow_run_id":     workflowRunIDFromCtx(ctx),
+		})
 		s.emitter.Emit(ctx, storage.Event{
-			Kind:           storage.EventChangesetApproved,
+			Kind:           storage.EventChangesetReviewed,
 			ChangesetID:    in.ChangesetID,
+			PatchsetID:     rev.GetPatchsetId(),
 			ActorSubjectID: actor(ctx, in.SubjectID),
+			Data:           string(payload),
 		})
 	}
 	return rev, err

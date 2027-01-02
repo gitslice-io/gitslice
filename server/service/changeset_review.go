@@ -47,6 +47,8 @@ func (s *ChangesetService) CreateReviewThread(ctx context.Context, req *corev1.C
 		AuthorSubjectID: subjectID,
 		Body:            req.GetBody(),
 		Suggestion:      req.GetSuggestion(),
+		Severity:        req.GetSeverity(),
+		ReproPatch:      req.GetReproPatch(),
 	})
 	if err != nil {
 		return nil, grpcError(err)
@@ -55,6 +57,7 @@ func (s *ChangesetService) CreateReviewThread(ctx context.Context, req *corev1.C
 	if err := s.resolveReviewThreadUsers(ctx, th); err != nil {
 		return nil, grpcError(err)
 	}
+	s.onHumanCommentMaybePauseLoop(ctx, cs, subjectID)
 	notifyChangesetCommented(ctx, s.Auth, s.Notifications, cs, subjectID, th.GetPath(), th.GetId(), req.GetBody(), th.GetId())
 	return th, nil
 }
@@ -83,6 +86,7 @@ func (s *ChangesetService) ReplyReviewThread(ctx context.Context, req *corev1.Re
 	if err := s.resolveReviewCommentUsers(ctx, comment); err != nil {
 		return nil, grpcError(err)
 	}
+	s.onHumanCommentMaybePauseLoop(ctx, cs, subjectID)
 	var threadRecipients []string
 	var threadPath string
 	if threads, terr := s.Changesets.ListReviewThreads(ctx, cs.GetId(), ""); terr == nil {
@@ -119,7 +123,7 @@ func (s *ChangesetService) SetReviewThreadStatus(ctx context.Context, req *corev
 	if err != nil {
 		return nil, err
 	}
-	// Allow changeset authors, collaborators, or reviewers to resolve/reopen threads.
+	// Allow changeset authors, collaborators, or reviewers to resolve/address/reopen threads.
 	isAuthor := subjectID == strings.TrimSpace(cs.GetAuthor()) || hasCollaboratorSubject(cs, subjectID)
 	if !isAuthor {
 		if _, rerr := s.getChangesetWithSliceAction(ctx, subjectID, cs.GetId(), authz.ActionReview); rerr != nil {
@@ -136,11 +140,11 @@ func (s *ChangesetService) SetReviewThreadStatus(ctx context.Context, req *corev
 				}
 			}
 			if !isCreator {
-				return nil, status.Error(codes.PermissionDenied, "only the changeset author, thread author, or a reviewer can resolve or reopen a thread")
+				return nil, status.Error(codes.PermissionDenied, "only the changeset author, thread author, or a reviewer can update a thread's status")
 			}
 		}
 	}
-	th, err := s.Changesets.SetReviewThreadStatus(ctx, cs.GetId(), req.GetThreadId(), req.GetStatus(), subjectID)
+	th, err := s.Changesets.SetReviewThreadStatus(ctx, cs.GetId(), req.GetThreadId(), req.GetStatus(), subjectID, req.GetAddressedInPatchsetId())
 	if err != nil {
 		return nil, grpcError(err)
 	}
@@ -148,6 +152,7 @@ func (s *ChangesetService) SetReviewThreadStatus(ctx context.Context, req *corev
 	if err := s.resolveReviewThreadUsers(ctx, th); err != nil {
 		return nil, grpcError(err)
 	}
+	s.onThreadStatusChanged(ctx, cs, subjectID, th)
 	return th, nil
 }
 
@@ -184,6 +189,7 @@ func (s *ChangesetService) SubmitChangesetReview(ctx context.Context, req *corev
 	if err := s.resolveChangesetReviewUsers(ctx, rev); err != nil {
 		return nil, grpcError(err)
 	}
+	s.onReviewSubmitted(ctx, cs, subjectID, rev)
 	switch verdict {
 	case "approved":
 		notifyChangesetApproved(ctx, s.Auth, s.Notifications, cs, subjectID)
@@ -209,6 +215,98 @@ func (s *ChangesetService) ListChangesetReviews(ctx context.Context, req *corev1
 		return nil, grpcError(err)
 	}
 	return &corev1.ListChangesetReviewsResponse{Reviews: reviews}, nil
+}
+
+func (s *ChangesetService) GetChangesetReviewContext(ctx context.Context, req *corev1.GetChangesetReviewContextRequest) (*corev1.ChangesetReviewContext, error) {
+	subjectID := optionalSubject(ctx)
+	cs, err := s.getChangesetForAction(ctx, subjectID, req.GetChangesetId(), authz.ActionRead)
+	if err != nil {
+		return nil, err
+	}
+	threads, err := s.Changesets.ListReviewThreads(ctx, cs.GetId(), "")
+	if err != nil {
+		return nil, grpcError(err)
+	}
+	if err := s.resolveReviewThreadUsers(ctx, threads...); err != nil {
+		return nil, grpcError(err)
+	}
+
+	var loopProto *corev1.ChangesetReviewLoop
+	loopLastReviewedPS := ""
+	if loop, lerr := s.Changesets.GetReviewLoop(ctx, cs.GetId()); lerr == nil && loop != nil {
+		loopLastReviewedPS = strings.TrimSpace(loop.LastReviewedPatchsetID)
+		loopProto = s.reviewLoopToProto(ctx, *loop, cs.GetWaitingOn())
+	}
+
+	fromPS := strings.TrimSpace(req.GetFromPatchsetId())
+	if fromPS == "" && subjectID != "" {
+		if reviews, rerr := s.Changesets.ListChangesetReviews(ctx, cs.GetId()); rerr == nil {
+			for i := len(reviews) - 1; i >= 0; i-- {
+				rev := reviews[i]
+				if rev != nil && strings.TrimSpace(rev.GetSubjectId()) == subjectID && strings.TrimSpace(rev.GetPatchsetId()) != "" {
+					fromPS = strings.TrimSpace(rev.GetPatchsetId())
+					break
+				}
+			}
+		}
+	}
+	if fromPS == "" {
+		fromPS = loopLastReviewedPS
+	}
+
+	var openThreads []*corev1.ReviewThread
+	var addressedThreads []*corev1.ReviewThread
+	var resolvedSummaries []*corev1.ReviewThreadSummary
+	for _, th := range threads {
+		if th == nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(th.GetStatus())) {
+		case "resolved":
+			summary := ""
+			if len(th.GetComments()) > 0 {
+				summary = firstLineSummary(th.GetComments()[0].GetBody(), 160)
+			}
+			resolvedSummaries = append(resolvedSummaries, &corev1.ReviewThreadSummary{
+				Id:                 th.GetId(),
+				Path:               th.GetPath(),
+				Side:               th.GetSide(),
+				StartLine:          th.GetStartLine(),
+				EndLine:            th.GetEndLine(),
+				Status:             th.GetStatus(),
+				Severity:           th.GetSeverity(),
+				Summary:            summary,
+				ResolvedByUsername: th.GetResolvedByUsername(),
+				ReopenCount:        th.GetReopenCount(),
+			})
+		case "addressed":
+			addressedThreads = append(addressedThreads, th)
+		default:
+			openThreads = append(openThreads, th)
+		}
+	}
+
+	return &corev1.ChangesetReviewContext{
+		ChangesetId:             cs.GetId(),
+		FromPatchsetId:          fromPS,
+		ToPatchsetId:            cs.GetCurrentPatchsetId(),
+		OpenThreads:             openThreads,
+		AddressedThreads:        addressedThreads,
+		ResolvedThreadSummaries: resolvedSummaries,
+		ReviewLoop:              loopProto,
+		WaitingOn:               cs.GetWaitingOn(),
+	}, nil
+}
+
+func firstLineSummary(body string, maxLen int) string {
+	s := strings.TrimSpace(body)
+	if idx := strings.IndexAny(s, "\r\n"); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	if maxLen > 0 && len(s) > maxLen {
+		return s[:maxLen] + "…"
+	}
+	return s
 }
 
 func (s *ChangesetService) populateReviewSummaries(ctx context.Context, changesets ...*corev1.Changeset) {

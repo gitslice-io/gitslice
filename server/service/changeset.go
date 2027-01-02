@@ -690,6 +690,7 @@ func (s *ChangesetService) getAuthorizedChangeset(ctx context.Context, subjectID
 	s.populateCIApprovalStatus(ctx, cs)
 	s.populateCheckSummaries(ctx, cs)
 	s.populateReviewSummaries(ctx, cs)
+	s.populateReviewLoop(ctx, cs)
 	s.populateExternalPRs(ctx, cs)
 	s.populateLinkedIssues(ctx, subjectID, cs)
 	if err := s.resolveAuthors(ctx, cs); err != nil {

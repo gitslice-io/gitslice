@@ -237,7 +237,7 @@ func (e *WorkflowEngine) FanOut(ctx context.Context, event storage.Event, entiti
 		if (event.Kind == storage.EventChangesetCreated || event.Kind == storage.EventChangesetUpdated) && len(wf.Checks) > 0 {
 			continue
 		}
-		if !workflowMatchesEvent(wf, event, entities) {
+		if !e.workflowMatchesEvent(ctx, wf, event, entities) {
 			continue
 		}
 		if _, err := e.LaunchWorkflowForEvent(ctx, wf, def, rev, wfEvent, boundSubjectID, boundReqSetID, headCommit, targetRef, nil, false, "", ""); err != nil {
@@ -272,7 +272,40 @@ func workflowTriggersOnEventKind(wf workflowspec.CompiledWorkflow, eventKind str
 	return false
 }
 
+type reviewEventPayload struct {
+	Verdict            string   `json:"verdict"`
+	Severity           string   `json:"severity"`
+	MentionedUsernames []string `json:"mentioned_usernames"`
+	WorkflowRunID      string   `json:"workflow_run_id"`
+}
+
+func (e *WorkflowEngine) workflowMatchesEvent(ctx context.Context, wf workflowspec.CompiledWorkflow, ev storage.Event, entities storage.EventEntities) bool {
+	var evData reviewEventPayload
+	if strings.TrimSpace(ev.Data) != "" {
+		_ = json.Unmarshal([]byte(ev.Data), &evData)
+	}
+	actorUsername := ""
+	if strings.TrimSpace(ev.ActorSubjectID) != "" && e != nil && e.stores.Auth != nil {
+		actorUsername = strings.ToLower(strings.TrimSpace(newSubjectDirectory(e.stores.Auth).bestEffortUsername(ctx, ev.ActorSubjectID)))
+	}
+	sourceWorkflowID := ""
+	if runID := strings.TrimSpace(evData.WorkflowRunID); runID != "" && e != nil && e.stores.Workflows != nil {
+		if run, err := e.stores.Workflows.GetRun(ctx, runID); err == nil {
+			sourceWorkflowID = strings.TrimSpace(run.WorkflowID)
+		}
+	}
+	return matchWorkflowTriggers(wf, ev, entities, evData, actorUsername, sourceWorkflowID)
+}
+
 func workflowMatchesEvent(wf workflowspec.CompiledWorkflow, ev storage.Event, entities storage.EventEntities) bool {
+	var evData reviewEventPayload
+	if strings.TrimSpace(ev.Data) != "" {
+		_ = json.Unmarshal([]byte(ev.Data), &evData)
+	}
+	return matchWorkflowTriggers(wf, ev, entities, evData, "", "")
+}
+
+func matchWorkflowTriggers(wf workflowspec.CompiledWorkflow, ev storage.Event, entities storage.EventEntities, evData reviewEventPayload, actorUsername, sourceWorkflowID string) bool {
 	matchedTrigger := false
 	for _, tr := range wf.Triggers {
 		if !triggerEventMatchesKind(tr.Event, ev.Kind) {
@@ -283,16 +316,39 @@ func workflowMatchesEvent(wf workflowspec.CompiledWorkflow, ev storage.Event, en
 				continue
 			}
 		}
-		if tr.Filter != nil && len(tr.Filter.Slices) > 0 && entities.Slice != nil && entities.Slice.GetRef() != nil {
-			handle := entities.Slice.GetRef().GetAccount() + "/" + entities.Slice.GetRef().GetSlice()
-			ok := false
-			for _, allowed := range tr.Filter.Slices {
-				if strings.EqualFold(strings.TrimSpace(allowed), handle) || strings.EqualFold(strings.TrimSpace(allowed), entities.Slice.GetRef().GetSlice()) {
-					ok = true
-					break
+		if tr.Filter != nil {
+			if len(tr.Filter.Slices) > 0 && entities.Slice != nil && entities.Slice.GetRef() != nil {
+				handle := entities.Slice.GetRef().GetAccount() + "/" + entities.Slice.GetRef().GetSlice()
+				ok := false
+				for _, allowed := range tr.Filter.Slices {
+					if strings.EqualFold(strings.TrimSpace(allowed), handle) || strings.EqualFold(strings.TrimSpace(allowed), entities.Slice.GetRef().GetSlice()) {
+						ok = true
+						break
+					}
+				}
+				if !ok {
+					continue
 				}
 			}
-			if !ok {
+			if len(tr.Filter.Verdicts) > 0 {
+				verdict := strings.ToLower(strings.TrimSpace(evData.Verdict))
+				if verdict == "" || !containsFold(tr.Filter.Verdicts, verdict) {
+					continue
+				}
+			}
+			if len(tr.Filter.Severities) > 0 {
+				sev := strings.ToLower(strings.TrimSpace(evData.Severity))
+				if sev == "" || !containsFold(tr.Filter.Severities, sev) {
+					continue
+				}
+			}
+			if len(tr.Filter.Mentioned) > 0 {
+				if !anyMentionMatches(evData.MentionedUsernames, tr.Filter.Mentioned) {
+					continue
+				}
+			}
+			excludeSelf := tr.Filter.ExcludeSelf != nil && *tr.Filter.ExcludeSelf
+			if excludeSelf && isWorkflowSelfActor(wf, ev.ActorSubjectID, actorUsername, sourceWorkflowID) {
 				continue
 			}
 		}
@@ -300,6 +356,43 @@ func workflowMatchesEvent(wf workflowspec.CompiledWorkflow, ev storage.Event, en
 		break
 	}
 	return matchedTrigger
+}
+
+func containsFold(list []string, target string) bool {
+	for _, v := range list {
+		if strings.EqualFold(strings.TrimSpace(v), target) {
+			return true
+		}
+	}
+	return false
+}
+
+func anyMentionMatches(mentioned, allowed []string) bool {
+	for _, m := range mentioned {
+		m = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(m), "@"))
+		if m == "" {
+			continue
+		}
+		for _, a := range allowed {
+			a = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(a), "@"))
+			if a != "" && m == a {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isWorkflowSelfActor(wf workflowspec.CompiledWorkflow, actorSubjectID, actorUsername, sourceWorkflowID string) bool {
+	if sourceWorkflowID != "" && strings.EqualFold(strings.TrimSpace(sourceWorkflowID), strings.TrimSpace(wf.ID)) {
+		return true
+	}
+	wfName := strings.ToLower(strings.TrimSpace(wf.Name))
+	if wfName != "" && actorUsername != "" && strings.EqualFold(strings.TrimSpace(actorUsername), wfName) {
+		return true
+	}
+	_ = actorSubjectID
+	return false
 }
 
 func workflowMatchesPaths(wf workflowspec.CompiledWorkflow, changedPaths []string) bool {

@@ -116,6 +116,21 @@ const (
 	// ChangesetServiceListChangesetReviewsProcedure is the fully-qualified name of the
 	// ChangesetService's ListChangesetReviews RPC.
 	ChangesetServiceListChangesetReviewsProcedure = "/gitslice.core.v1.ChangesetService/ListChangesetReviews"
+	// ChangesetServiceGetChangesetReviewContextProcedure is the fully-qualified name of the
+	// ChangesetService's GetChangesetReviewContext RPC.
+	ChangesetServiceGetChangesetReviewContextProcedure = "/gitslice.core.v1.ChangesetService/GetChangesetReviewContext"
+	// ChangesetServiceStartReviewLoopProcedure is the fully-qualified name of the ChangesetService's
+	// StartReviewLoop RPC.
+	ChangesetServiceStartReviewLoopProcedure = "/gitslice.core.v1.ChangesetService/StartReviewLoop"
+	// ChangesetServicePauseReviewLoopProcedure is the fully-qualified name of the ChangesetService's
+	// PauseReviewLoop RPC.
+	ChangesetServicePauseReviewLoopProcedure = "/gitslice.core.v1.ChangesetService/PauseReviewLoop"
+	// ChangesetServiceResumeReviewLoopProcedure is the fully-qualified name of the ChangesetService's
+	// ResumeReviewLoop RPC.
+	ChangesetServiceResumeReviewLoopProcedure = "/gitslice.core.v1.ChangesetService/ResumeReviewLoop"
+	// ChangesetServiceGetReviewLoopProcedure is the fully-qualified name of the ChangesetService's
+	// GetReviewLoop RPC.
+	ChangesetServiceGetReviewLoopProcedure = "/gitslice.core.v1.ChangesetService/GetReviewLoop"
 	// ChangesetStackServiceCreateStackProcedure is the fully-qualified name of the
 	// ChangesetStackService's CreateStack RPC.
 	ChangesetStackServiceCreateStackProcedure = "/gitslice.core.v1.ChangesetStackService/CreateStack"
@@ -196,6 +211,12 @@ type ChangesetServiceClient interface {
 	SetReviewThreadStatus(context.Context, *connect.Request[v1.SetReviewThreadStatusRequest]) (*connect.Response[v1.ReviewThread], error)
 	SubmitChangesetReview(context.Context, *connect.Request[v1.SubmitChangesetReviewRequest]) (*connect.Response[v1.ChangesetReview], error)
 	ListChangesetReviews(context.Context, *connect.Request[v1.ListChangesetReviewsRequest]) (*connect.Response[v1.ListChangesetReviewsResponse], error)
+	GetChangesetReviewContext(context.Context, *connect.Request[v1.GetChangesetReviewContextRequest]) (*connect.Response[v1.ChangesetReviewContext], error)
+	// Autonomous multi-agent review loop coordination.
+	StartReviewLoop(context.Context, *connect.Request[v1.StartReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error)
+	PauseReviewLoop(context.Context, *connect.Request[v1.PauseReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error)
+	ResumeReviewLoop(context.Context, *connect.Request[v1.ResumeReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error)
+	GetReviewLoop(context.Context, *connect.Request[v1.GetReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error)
 }
 
 // NewChangesetServiceClient constructs a client for the gitslice.core.v1.ChangesetService service.
@@ -371,6 +392,36 @@ func NewChangesetServiceClient(httpClient connect.HTTPClient, baseURL string, op
 			connect.WithSchema(changesetServiceMethods.ByName("ListChangesetReviews")),
 			connect.WithClientOptions(opts...),
 		),
+		getChangesetReviewContext: connect.NewClient[v1.GetChangesetReviewContextRequest, v1.ChangesetReviewContext](
+			httpClient,
+			baseURL+ChangesetServiceGetChangesetReviewContextProcedure,
+			connect.WithSchema(changesetServiceMethods.ByName("GetChangesetReviewContext")),
+			connect.WithClientOptions(opts...),
+		),
+		startReviewLoop: connect.NewClient[v1.StartReviewLoopRequest, v1.ChangesetReviewLoop](
+			httpClient,
+			baseURL+ChangesetServiceStartReviewLoopProcedure,
+			connect.WithSchema(changesetServiceMethods.ByName("StartReviewLoop")),
+			connect.WithClientOptions(opts...),
+		),
+		pauseReviewLoop: connect.NewClient[v1.PauseReviewLoopRequest, v1.ChangesetReviewLoop](
+			httpClient,
+			baseURL+ChangesetServicePauseReviewLoopProcedure,
+			connect.WithSchema(changesetServiceMethods.ByName("PauseReviewLoop")),
+			connect.WithClientOptions(opts...),
+		),
+		resumeReviewLoop: connect.NewClient[v1.ResumeReviewLoopRequest, v1.ChangesetReviewLoop](
+			httpClient,
+			baseURL+ChangesetServiceResumeReviewLoopProcedure,
+			connect.WithSchema(changesetServiceMethods.ByName("ResumeReviewLoop")),
+			connect.WithClientOptions(opts...),
+		),
+		getReviewLoop: connect.NewClient[v1.GetReviewLoopRequest, v1.ChangesetReviewLoop](
+			httpClient,
+			baseURL+ChangesetServiceGetReviewLoopProcedure,
+			connect.WithSchema(changesetServiceMethods.ByName("GetReviewLoop")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -403,6 +454,11 @@ type changesetServiceClient struct {
 	setReviewThreadStatus       *connect.Client[v1.SetReviewThreadStatusRequest, v1.ReviewThread]
 	submitChangesetReview       *connect.Client[v1.SubmitChangesetReviewRequest, v1.ChangesetReview]
 	listChangesetReviews        *connect.Client[v1.ListChangesetReviewsRequest, v1.ListChangesetReviewsResponse]
+	getChangesetReviewContext   *connect.Client[v1.GetChangesetReviewContextRequest, v1.ChangesetReviewContext]
+	startReviewLoop             *connect.Client[v1.StartReviewLoopRequest, v1.ChangesetReviewLoop]
+	pauseReviewLoop             *connect.Client[v1.PauseReviewLoopRequest, v1.ChangesetReviewLoop]
+	resumeReviewLoop            *connect.Client[v1.ResumeReviewLoopRequest, v1.ChangesetReviewLoop]
+	getReviewLoop               *connect.Client[v1.GetReviewLoopRequest, v1.ChangesetReviewLoop]
 }
 
 // CreateChangeset calls gitslice.core.v1.ChangesetService.CreateChangeset.
@@ -540,6 +596,31 @@ func (c *changesetServiceClient) ListChangesetReviews(ctx context.Context, req *
 	return c.listChangesetReviews.CallUnary(ctx, req)
 }
 
+// GetChangesetReviewContext calls gitslice.core.v1.ChangesetService.GetChangesetReviewContext.
+func (c *changesetServiceClient) GetChangesetReviewContext(ctx context.Context, req *connect.Request[v1.GetChangesetReviewContextRequest]) (*connect.Response[v1.ChangesetReviewContext], error) {
+	return c.getChangesetReviewContext.CallUnary(ctx, req)
+}
+
+// StartReviewLoop calls gitslice.core.v1.ChangesetService.StartReviewLoop.
+func (c *changesetServiceClient) StartReviewLoop(ctx context.Context, req *connect.Request[v1.StartReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error) {
+	return c.startReviewLoop.CallUnary(ctx, req)
+}
+
+// PauseReviewLoop calls gitslice.core.v1.ChangesetService.PauseReviewLoop.
+func (c *changesetServiceClient) PauseReviewLoop(ctx context.Context, req *connect.Request[v1.PauseReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error) {
+	return c.pauseReviewLoop.CallUnary(ctx, req)
+}
+
+// ResumeReviewLoop calls gitslice.core.v1.ChangesetService.ResumeReviewLoop.
+func (c *changesetServiceClient) ResumeReviewLoop(ctx context.Context, req *connect.Request[v1.ResumeReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error) {
+	return c.resumeReviewLoop.CallUnary(ctx, req)
+}
+
+// GetReviewLoop calls gitslice.core.v1.ChangesetService.GetReviewLoop.
+func (c *changesetServiceClient) GetReviewLoop(ctx context.Context, req *connect.Request[v1.GetReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error) {
+	return c.getReviewLoop.CallUnary(ctx, req)
+}
+
 // ChangesetServiceHandler is an implementation of the gitslice.core.v1.ChangesetService service.
 type ChangesetServiceHandler interface {
 	CreateChangeset(context.Context, *connect.Request[v1.CreateChangesetRequest]) (*connect.Response[v1.Changeset], error)
@@ -591,6 +672,12 @@ type ChangesetServiceHandler interface {
 	SetReviewThreadStatus(context.Context, *connect.Request[v1.SetReviewThreadStatusRequest]) (*connect.Response[v1.ReviewThread], error)
 	SubmitChangesetReview(context.Context, *connect.Request[v1.SubmitChangesetReviewRequest]) (*connect.Response[v1.ChangesetReview], error)
 	ListChangesetReviews(context.Context, *connect.Request[v1.ListChangesetReviewsRequest]) (*connect.Response[v1.ListChangesetReviewsResponse], error)
+	GetChangesetReviewContext(context.Context, *connect.Request[v1.GetChangesetReviewContextRequest]) (*connect.Response[v1.ChangesetReviewContext], error)
+	// Autonomous multi-agent review loop coordination.
+	StartReviewLoop(context.Context, *connect.Request[v1.StartReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error)
+	PauseReviewLoop(context.Context, *connect.Request[v1.PauseReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error)
+	ResumeReviewLoop(context.Context, *connect.Request[v1.ResumeReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error)
+	GetReviewLoop(context.Context, *connect.Request[v1.GetReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error)
 }
 
 // NewChangesetServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -762,6 +849,36 @@ func NewChangesetServiceHandler(svc ChangesetServiceHandler, opts ...connect.Han
 		connect.WithSchema(changesetServiceMethods.ByName("ListChangesetReviews")),
 		connect.WithHandlerOptions(opts...),
 	)
+	changesetServiceGetChangesetReviewContextHandler := connect.NewUnaryHandler(
+		ChangesetServiceGetChangesetReviewContextProcedure,
+		svc.GetChangesetReviewContext,
+		connect.WithSchema(changesetServiceMethods.ByName("GetChangesetReviewContext")),
+		connect.WithHandlerOptions(opts...),
+	)
+	changesetServiceStartReviewLoopHandler := connect.NewUnaryHandler(
+		ChangesetServiceStartReviewLoopProcedure,
+		svc.StartReviewLoop,
+		connect.WithSchema(changesetServiceMethods.ByName("StartReviewLoop")),
+		connect.WithHandlerOptions(opts...),
+	)
+	changesetServicePauseReviewLoopHandler := connect.NewUnaryHandler(
+		ChangesetServicePauseReviewLoopProcedure,
+		svc.PauseReviewLoop,
+		connect.WithSchema(changesetServiceMethods.ByName("PauseReviewLoop")),
+		connect.WithHandlerOptions(opts...),
+	)
+	changesetServiceResumeReviewLoopHandler := connect.NewUnaryHandler(
+		ChangesetServiceResumeReviewLoopProcedure,
+		svc.ResumeReviewLoop,
+		connect.WithSchema(changesetServiceMethods.ByName("ResumeReviewLoop")),
+		connect.WithHandlerOptions(opts...),
+	)
+	changesetServiceGetReviewLoopHandler := connect.NewUnaryHandler(
+		ChangesetServiceGetReviewLoopProcedure,
+		svc.GetReviewLoop,
+		connect.WithSchema(changesetServiceMethods.ByName("GetReviewLoop")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/gitslice.core.v1.ChangesetService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ChangesetServiceCreateChangesetProcedure:
@@ -818,6 +935,16 @@ func NewChangesetServiceHandler(svc ChangesetServiceHandler, opts ...connect.Han
 			changesetServiceSubmitChangesetReviewHandler.ServeHTTP(w, r)
 		case ChangesetServiceListChangesetReviewsProcedure:
 			changesetServiceListChangesetReviewsHandler.ServeHTTP(w, r)
+		case ChangesetServiceGetChangesetReviewContextProcedure:
+			changesetServiceGetChangesetReviewContextHandler.ServeHTTP(w, r)
+		case ChangesetServiceStartReviewLoopProcedure:
+			changesetServiceStartReviewLoopHandler.ServeHTTP(w, r)
+		case ChangesetServicePauseReviewLoopProcedure:
+			changesetServicePauseReviewLoopHandler.ServeHTTP(w, r)
+		case ChangesetServiceResumeReviewLoopProcedure:
+			changesetServiceResumeReviewLoopHandler.ServeHTTP(w, r)
+		case ChangesetServiceGetReviewLoopProcedure:
+			changesetServiceGetReviewLoopHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -933,6 +1060,26 @@ func (UnimplementedChangesetServiceHandler) SubmitChangesetReview(context.Contex
 
 func (UnimplementedChangesetServiceHandler) ListChangesetReviews(context.Context, *connect.Request[v1.ListChangesetReviewsRequest]) (*connect.Response[v1.ListChangesetReviewsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.ListChangesetReviews is not implemented"))
+}
+
+func (UnimplementedChangesetServiceHandler) GetChangesetReviewContext(context.Context, *connect.Request[v1.GetChangesetReviewContextRequest]) (*connect.Response[v1.ChangesetReviewContext], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.GetChangesetReviewContext is not implemented"))
+}
+
+func (UnimplementedChangesetServiceHandler) StartReviewLoop(context.Context, *connect.Request[v1.StartReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.StartReviewLoop is not implemented"))
+}
+
+func (UnimplementedChangesetServiceHandler) PauseReviewLoop(context.Context, *connect.Request[v1.PauseReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.PauseReviewLoop is not implemented"))
+}
+
+func (UnimplementedChangesetServiceHandler) ResumeReviewLoop(context.Context, *connect.Request[v1.ResumeReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.ResumeReviewLoop is not implemented"))
+}
+
+func (UnimplementedChangesetServiceHandler) GetReviewLoop(context.Context, *connect.Request[v1.GetReviewLoopRequest]) (*connect.Response[v1.ChangesetReviewLoop], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("gitslice.core.v1.ChangesetService.GetReviewLoop is not implemented"))
 }
 
 // ChangesetStackServiceClient is a client for the gitslice.core.v1.ChangesetStackService service.
