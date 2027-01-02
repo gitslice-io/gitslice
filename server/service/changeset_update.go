@@ -113,7 +113,9 @@ func (s *ChangesetService) updateChangeset(ctx context.Context, req *corev1.Upda
 	if createdPatchset {
 		s.carryForwardApprovals(ctx, cs, priorPS, patchset)
 		s.recordLocalAttestations(ctx, cs, slice, patchset, req.GetLocalAttestations())
-		if s.Workflows != nil {
+		if s.engine != nil {
+			s.engine.CancelOpenRunsForChangeset(ctx, slice.GetRef().GetAccount(), cs.Id, patchset.Id, "superseded")
+		} else if s.Workflows != nil {
 			_, _ = s.Workflows.CancelOpenRunsForChangesetBeforePatchset(ctx, cs.Id, patchset.Id)
 		}
 	}

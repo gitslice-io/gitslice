@@ -40,11 +40,7 @@ func (e *WorkflowEngine) EvaluateValidationSubject(
 		return nil
 	}
 	// Cancel older open runs on superseded patchsets of this changeset.
-	if canceledIDs, err := e.stores.Workflows.CancelOpenRunsForChangesetBeforePatchset(ctx, cs.GetId(), patchset.GetId()); err == nil {
-		for _, rid := range canceledIDs {
-			e.notifyRunCanceled(ctx, account, rid, "superseded")
-		}
-	}
+	e.CancelOpenRunsForChangeset(ctx, account, cs.GetId(), patchset.GetId(), "superseded")
 	_ = e.stores.Workflows.SupersedeValidationSubjectsForChangeset(ctx, cs.GetId(), patchset.GetId())
 
 	targetRef := strings.TrimSpace(cs.GetTargetRef())

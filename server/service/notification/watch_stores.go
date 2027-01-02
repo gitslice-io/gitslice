@@ -78,6 +78,16 @@ func (s *watchWorkflowStore) CancelRunTree(ctx context.Context, rootRunID, reaso
 	return ids, err
 }
 
+func (s *watchWorkflowStore) CancelOpenRunsForChangesetBeforePatchset(ctx context.Context, changesetID, currentPatchsetID string) ([]string, error) {
+	ids, err := s.WorkflowV2Store.CancelOpenRunsForChangesetBeforePatchset(ctx, changesetID, currentPatchsetID)
+	if err == nil {
+		for _, id := range ids {
+			s.notifyRunByID(ctx, id)
+		}
+	}
+	return ids, err
+}
+
 func (s *watchWorkflowStore) SetRunDetailsURL(ctx context.Context, runID string, epoch int, detailsURL string) error {
 	err := s.WorkflowV2Store.SetRunDetailsURL(ctx, runID, epoch, detailsURL)
 	if err == nil {

@@ -419,7 +419,9 @@ func TestRunnerReconnectAcrossServerRestartBothLegacyAndUpgraded(t *testing.T) {
 
 	// Simulate server restart #2 with an upgraded runner reporting active_runs:
 	// expire assigned[1] before reconnect so the server must keep assigned[0],
-	// send CancelAssignedRun for stale assigned[1], and dispatch exactly 1 queued run.
+	// send CancelAssignedRun for stale assigned[1], hold assigned[1]'s slot as
+	// draining until the runner confirms termination, and then dispatch exactly
+	// 1 queued replacement run.
 	if expired, err := mem.Workflows.ExpireStaleLease(alice, assigned[1].GetRunId(), int(assigned[1].GetExecutionEpoch()), "lease_expired"); err != nil || !expired {
 		t.Fatalf("ExpireStaleLease(assigned[1]) = (%v, %v), want (true, nil)", expired, err)
 	}
@@ -440,25 +442,45 @@ func TestRunnerReconnectAcrossServerRestartBothLegacyAndUpgraded(t *testing.T) {
 	defer conn3.close(t)
 
 	var sawCancel bool
-	var newDispatches []*corev1.WorkflowRunAssignment
 	deadline := time.After(3 * time.Second)
-	for !sawCancel || len(newDispatches) < 1 {
+	for !sawCancel {
 		select {
 		case msg := <-conn3.stream.out:
 			if c := msg.GetCancelRun(); c != nil && c.GetRunId() == assigned[1].GetRunId() {
 				sawCancel = true
 			}
-			if ar := msg.GetAssignRuns(); ar != nil {
-				newDispatches = append(newDispatches, ar.GetRuns()...)
+			if ar := msg.GetAssignRuns(); ar != nil && len(ar.GetRuns()) > 0 {
+				t.Fatalf("dispatched replacement before stale assigned[1] terminated: %+v", ar.GetRuns())
 			}
 		case <-deadline:
-			t.Fatalf("timed out waiting for stale cancel (got=%v) and 1 replacement dispatch (got=%d)", sawCancel, len(newDispatches))
+			t.Fatalf("timed out waiting for stale cancel for %s", assigned[1].GetRunId())
 		}
 	}
+	// While assigned[1] is still draining locally, no replacement should be dispatched.
 	assertNoAssignedRuns(t, conn3.stream, 120*time.Millisecond)
 	liveConn3, ok := h3.Runner.hub.Daemon(conn3.runnerID)
-	if !ok || liveConn3.RunCount() != 2 {
-		t.Fatalf("upgraded reconnect RunCount = %d (ok=%v), want 2", liveConn3.RunCount(), ok)
+	if !ok || liveConn3.RunCount() != 2 || liveConn3.DrainingCount() != 1 {
+		t.Fatalf("upgraded reconnect before drain confirmation: RunCount=%d DrainingCount=%d (ok=%v), want 2, 1", liveConn3.RunCount(), liveConn3.DrainingCount(), ok)
+	}
+
+	// Runner confirms assigned[1] stopped by omitting it from an authoritative heartbeat.
+	conn3.stream.in <- &corev1.RunnerMessage{
+		Payload: &corev1.RunnerMessage_Heartbeat{
+			Heartbeat: &corev1.Heartbeat{
+				ActiveRunsReported: true,
+				ActiveRuns: []*corev1.ActiveRunnerRun{
+					{RunId: assigned[0].GetRunId(), ExecutionEpoch: assigned[0].GetExecutionEpoch(), LeaseId: assigned[0].GetLeaseId()},
+				},
+			},
+		},
+	}
+	newDispatches := waitForAssignedRuns(t, conn3.stream, 1)
+	if len(newDispatches) != 1 {
+		t.Fatalf("replacement dispatches = %d, want 1", len(newDispatches))
+	}
+	assertNoAssignedRuns(t, conn3.stream, 120*time.Millisecond)
+	if liveConn3.RunCount() != 2 || liveConn3.DrainingCount() != 0 {
+		t.Fatalf("upgraded reconnect after drain confirmation: RunCount=%d DrainingCount=%d, want 2, 0", liveConn3.RunCount(), liveConn3.DrainingCount())
 	}
 }
 

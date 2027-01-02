@@ -673,7 +673,9 @@ func (s *ChangesetService) AbandonChangeset(ctx context.Context, req *corev1.Aba
 		return nil, grpcError(err)
 	}
 	s.notifyChangesetSlice(ctx, cs, "changeset.updated", cs.GetId())
-	if s.Workflows != nil {
+	if s.engine != nil {
+		s.engine.CancelOpenRunsForChangeset(ctx, cs.GetAuthoringSlice().GetAccount(), cs.Id, "", "abandoned")
+	} else if s.Workflows != nil {
 		_, _ = s.Workflows.CancelOpenRunsForChangesetBeforePatchset(ctx, cs.Id, "")
 	}
 	return &corev1.Empty{}, nil

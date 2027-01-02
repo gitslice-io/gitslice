@@ -264,13 +264,21 @@ func (s *RunnerService) UntrackRun(runnerID, runID string) {
 	s.hub.UntrackRun(runnerID, runID)
 }
 
+// defaultDrainingRunTTL is the safety deadline for keeping a canceled or stale
+// run counted against a runner's local slot capacity when termination is not
+// explicitly confirmed (e.g. a legacy runner that never sends a final update).
+// Upgraded runners refresh draining slots on heartbeats while still executing
+// and release them immediately on terminal RunUpdate or once omitted from
+// ActiveRuns.
+var defaultDrainingRunTTL = defaultDispatchTTL
+
 func (s *RunnerService) deliverCancelWorkflowRunLocal(ctx context.Context, account, runID string, epoch int, reason string) {
 	if s == nil || s.hub == nil {
 		return
 	}
 	for _, rid := range s.hub.OnlineDaemonIDs() {
 		for _, conn := range s.hub.Conns(rid) {
-			conn.UntrackRun(runID)
+			conn.MarkRunDraining(runID, defaultDrainingRunTTL)
 		}
 	}
 	s.sendToAccountRunners(ctx, account, &corev1.ServerMessage{

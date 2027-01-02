@@ -82,6 +82,27 @@ checks:
 			t.Fatalf("expected secretless run, got env=%v secret_env=%v", a.GetEnv(), a.GetSecretEnv())
 		}
 	}
+	// Simulate a real runner confirming termination after a run is canceled/superseded
+	// so draining slots are released on the server before subsequent dispatches.
+	finishCanceledRun := func(a *corev1.WorkflowRunAssignment) {
+		t.Helper()
+		if err := stream.Send(&corev1.RunnerMessage{
+			Payload: &corev1.RunnerMessage_RunUpdate{
+				RunUpdate: &corev1.WorkflowRunUpdate{
+					RunId:          a.GetRunId(),
+					ExecutionEpoch: a.GetExecutionEpoch(),
+					LeaseId:        a.GetLeaseId(),
+					ClientSeq:      1,
+					Final:          true,
+					Conclusion:     "canceled",
+					Reason:         "canceled",
+					ExitCode:       -1,
+				},
+			},
+		}); err != nil {
+			t.Fatalf("send terminal canceled update for %s: %v", a.GetRunId(), err)
+		}
+	}
 
 	// 1. Contributor patchset 1 initially runs secretless.
 	csID, ps1 := createDirectPatchsetForSlice(t, contribCtx, clients, sliceRef, "/acme/payment/sec-allow-rpc/app.go", "package app\nconst V = 1\n", "rpc contrib ps1")
@@ -101,6 +122,7 @@ checks:
 	if allow1.GetPatchsetId() != ps1 || len(allow1.GetRetriggeredRunIds()) != 1 {
 		t.Fatalf("allow1 = %+v", allow1)
 	}
+	finishCanceledRun(msg1)
 	msg2 := recvAssignedRun(t, stream, csID, ps1)
 	assertSecret(msg2, true)
 
@@ -130,6 +152,7 @@ checks:
 	if err != nil {
 		t.Fatal(err)
 	}
+	finishCanceledRun(msg2)
 	msg3 := recvAssignedRun(t, stream, csID, ps2.GetId())
 	assertSecret(msg3, false)
 
@@ -155,6 +178,7 @@ checks:
 	if err != nil {
 		t.Fatal(err)
 	}
+	finishCanceledRun(msg3)
 	msg4 := recvAssignedRun(t, stream, csID, ps3.GetId())
 	assertSecret(msg4, false)
 
@@ -170,6 +194,7 @@ checks:
 	if allow3.GetPatchsetId() != ps3.GetId() || (!strings.HasPrefix(allow3.GetAllowedBySubjectId(), "ext_") && allow3.GetAllowedBySubjectId() == "") {
 		t.Fatalf("allow3 = %+v", allow3)
 	}
+	finishCanceledRun(msg4)
 	msg5 := recvAssignedRun(t, stream, csID, ps3.GetId())
 	assertSecret(msg5, true)
 	_ = storage.DefaultTargetRef

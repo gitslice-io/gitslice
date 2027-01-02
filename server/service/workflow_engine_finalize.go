@@ -344,6 +344,38 @@ func (e *WorkflowEngine) notifyRunCanceled(ctx context.Context, account, runID, 
 	}
 }
 
+// CancelOpenRunsForChangeset cancels all non-terminal workflow runs for
+// changesetID belonging to patchsets other than currentPatchsetID (or all
+// patchsets when currentPatchsetID is empty), immediately notifies connected
+// runners so they stop executing obsolete checks, revokes ephemeral BYOA agent
+// keys, and emits run-updated notifications.
+func (e *WorkflowEngine) CancelOpenRunsForChangeset(ctx context.Context, account, changesetID, currentPatchsetID, reason string) []string {
+	if e == nil || e.stores.Workflows == nil || strings.TrimSpace(changesetID) == "" {
+		return nil
+	}
+	canceledIDs, err := e.stores.Workflows.CancelOpenRunsForChangesetBeforePatchset(ctx, changesetID, currentPatchsetID)
+	if err != nil || len(canceledIDs) == 0 {
+		return nil
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "superseded"
+	}
+	for _, rid := range canceledIDs {
+		runAccount := account
+		if canceledRun, gerr := e.stores.Workflows.GetRun(ctx, rid); gerr == nil {
+			if strings.TrimSpace(runAccount) == "" {
+				runAccount = canceledRun.AccountID
+			}
+			e.notifyRunCanceled(ctx, runAccount, rid, reason)
+			e.revokeEphemeralAgentKeyForRun(ctx, canceledRun)
+			e.notifyRunUpdated(ctx, canceledRun)
+		} else {
+			e.notifyRunCanceled(ctx, runAccount, rid, reason)
+		}
+	}
+	return canceledIDs
+}
+
 func (e *WorkflowEngine) tryScheduleAutoRetry(ctx context.Context, run storage.WorkflowRunRecord, inv storage.WorkflowInvocationRecord, wf workflowspec.CompiledWorkflow) (retried bool, superseded bool) {
 	if run.SupersededByRunID != "" {
 		return false, true

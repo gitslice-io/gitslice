@@ -5,6 +5,7 @@ package runnerhub
 
 import (
 	"sync"
+	"time"
 
 	corev1 "gitslice.io/gitslice/proto/core/v1"
 )
@@ -34,10 +35,24 @@ type DaemonConn struct {
 	Done     chan struct{}
 
 	// runs holds the check runs sent to this process that have not ended.
-	// While it holds any, heartbeats keep the runs' claims alive even when
-	// the server is otherwise idle.
-	runsMu sync.Mutex
-	runs   map[string]struct{}
+	// draining holds canceled or stale runs that are still terminating on the
+	// runner and therefore still occupy local execution slots until termination
+	// is confirmed (via terminal RunUpdate, an authoritative heartbeat omitting
+	// the run, or the draining safety deadline).
+	runsMu   sync.Mutex
+	runs     map[string]struct{}
+	draining map[string]time.Time
+}
+
+func (c *DaemonConn) pruneDrainingLocked(now time.Time) {
+	if len(c.draining) == 0 {
+		return
+	}
+	for id, deadline := range c.draining {
+		if !deadline.IsZero() && !now.Before(deadline) {
+			delete(c.draining, id)
+		}
+	}
 }
 
 func (c *DaemonConn) TrackRun(runID string) {
@@ -49,6 +64,7 @@ func (c *DaemonConn) TrackRun(runID string) {
 	if c.runs == nil {
 		c.runs = map[string]struct{}{}
 	}
+	delete(c.draining, runID)
 	c.runs[runID] = struct{}{}
 }
 
@@ -63,9 +79,101 @@ func (c *DaemonConn) TrackRuns(runIDs []string) {
 	}
 	for _, id := range runIDs {
 		if id != "" {
+			delete(c.draining, id)
 			c.runs[id] = struct{}{}
 		}
 	}
+}
+
+// MarkRunDraining moves runID from active runs to draining if it is currently
+// tracked on c, keeping its capacity slot occupied until termination is
+// confirmed or ttl elapses. Returns true if runID was tracked on c.
+func (c *DaemonConn) MarkRunDraining(runID string, ttl time.Duration) bool {
+	if runID == "" {
+		return false
+	}
+	now := time.Now()
+	c.runsMu.Lock()
+	defer c.runsMu.Unlock()
+	c.pruneDrainingLocked(now)
+	_, inActive := c.runs[runID]
+	_, inDraining := c.draining[runID]
+	if !inActive && !inDraining {
+		return false
+	}
+	delete(c.runs, runID)
+	if c.draining == nil {
+		c.draining = map[string]time.Time{}
+	}
+	var deadline time.Time
+	if ttl > 0 {
+		deadline = now.Add(ttl)
+	}
+	c.draining[runID] = deadline
+	return true
+}
+
+// TrackDrainingRun marks runID as occupying a draining capacity slot on c until
+// termination is confirmed or ttl elapses.
+func (c *DaemonConn) TrackDrainingRun(runID string, ttl time.Duration) {
+	if runID == "" {
+		return
+	}
+	now := time.Now()
+	c.runsMu.Lock()
+	defer c.runsMu.Unlock()
+	c.pruneDrainingLocked(now)
+	delete(c.runs, runID)
+	if c.draining == nil {
+		c.draining = map[string]time.Time{}
+	}
+	var deadline time.Time
+	if ttl > 0 {
+		deadline = now.Add(ttl)
+	}
+	c.draining[runID] = deadline
+}
+
+func (c *DaemonConn) trackDrainingDeadlines(draining map[string]time.Time) {
+	if len(draining) == 0 {
+		return
+	}
+	now := time.Now()
+	c.runsMu.Lock()
+	defer c.runsMu.Unlock()
+	c.pruneDrainingLocked(now)
+	if c.draining == nil {
+		c.draining = make(map[string]time.Time, len(draining))
+	}
+	for id, deadline := range draining {
+		if id == "" {
+			continue
+		}
+		if !deadline.IsZero() && !now.Before(deadline) {
+			continue
+		}
+		if _, active := c.runs[id]; active {
+			continue
+		}
+		c.draining[id] = deadline
+	}
+}
+
+// ReconcileDrainingRuns releases any draining runs that are no longer reported
+// in an authoritative active-run snapshot from the runner. Returns how many
+// draining slots were freed.
+func (c *DaemonConn) ReconcileDrainingRuns(reportedActive map[string]struct{}) int {
+	now := time.Now()
+	c.runsMu.Lock()
+	defer c.runsMu.Unlock()
+	before := len(c.draining)
+	c.pruneDrainingLocked(now)
+	for id := range c.draining {
+		if _, stillRunning := reportedActive[id]; !stillRunning {
+			delete(c.draining, id)
+		}
+	}
+	return before - len(c.draining)
 }
 
 func (c *DaemonConn) SnapshotRuns() []string {
@@ -81,15 +189,31 @@ func (c *DaemonConn) SnapshotRuns() []string {
 	return out
 }
 
+func (c *DaemonConn) SnapshotDraining() map[string]time.Time {
+	now := time.Now()
+	c.runsMu.Lock()
+	defer c.runsMu.Unlock()
+	c.pruneDrainingLocked(now)
+	if len(c.draining) == 0 {
+		return nil
+	}
+	out := make(map[string]time.Time, len(c.draining))
+	for id, deadline := range c.draining {
+		out[id] = deadline
+	}
+	return out
+}
+
 // TryReserveRun atomically reserves a capacity slot on c for runID.
 // Returns false if c has been closed, is already at Capacity (when Capacity > 0),
-// or runID is already tracked.
+// or runID is already tracked (active or draining).
 func (c *DaemonConn) TryReserveRun(runID string) bool {
 	select {
 	case <-c.Done:
 		return false
 	default:
 	}
+	now := time.Now()
 	c.runsMu.Lock()
 	defer c.runsMu.Unlock()
 	select {
@@ -97,13 +221,17 @@ func (c *DaemonConn) TryReserveRun(runID string) bool {
 		return false
 	default:
 	}
+	c.pruneDrainingLocked(now)
 	if c.runs == nil {
 		c.runs = map[string]struct{}{}
 	}
 	if _, exists := c.runs[runID]; exists {
 		return false
 	}
-	if c.Capacity > 0 && len(c.runs) >= c.Capacity {
+	if _, exists := c.draining[runID]; exists {
+		return false
+	}
+	if c.Capacity > 0 && len(c.runs)+len(c.draining) >= c.Capacity {
 		return false
 	}
 	c.runs[runID] = struct{}{}
@@ -114,18 +242,31 @@ func (c *DaemonConn) UntrackRun(runID string) {
 	c.runsMu.Lock()
 	defer c.runsMu.Unlock()
 	delete(c.runs, runID)
+	delete(c.draining, runID)
 }
 
 func (c *DaemonConn) HasRuns() bool {
+	now := time.Now()
 	c.runsMu.Lock()
 	defer c.runsMu.Unlock()
-	return len(c.runs) > 0
+	c.pruneDrainingLocked(now)
+	return len(c.runs)+len(c.draining) > 0
 }
 
 func (c *DaemonConn) RunCount() int {
+	now := time.Now()
 	c.runsMu.Lock()
 	defer c.runsMu.Unlock()
-	return len(c.runs)
+	c.pruneDrainingLocked(now)
+	return len(c.runs) + len(c.draining)
+}
+
+func (c *DaemonConn) DrainingCount() int {
+	now := time.Now()
+	c.runsMu.Lock()
+	defer c.runsMu.Unlock()
+	c.pruneDrainingLocked(now)
+	return len(c.draining)
 }
 
 func (c *DaemonConn) TrySend(msg *corev1.ServerMessage) bool {
@@ -148,7 +289,7 @@ func (c *DaemonConn) TrySend(msg *corev1.ServerMessage) bool {
 // earlier connection of the same process (a reconnect) while preserving its
 // tracked in-flight runs so concurrency limits are never reset on reconnect.
 func (h *Hub) RegisterDaemon(daemonID, instance string, capacity int) *DaemonConn {
-	return h.RegisterDaemonWithRuns(daemonID, instance, capacity, nil, false)
+	return h.RegisterDaemonWithRunStates(daemonID, instance, capacity, nil, nil, 0, false)
 }
 
 // RegisterDaemonWithRuns adds a connection for a process of the daemon,
@@ -158,6 +299,13 @@ func (h *Hub) RegisterDaemon(daemonID, instance string, capacity int) *DaemonCon
 // racing with reconnect cannot drop slot reservations. When authoritative is
 // true, initialRuns is used as the exact active set reported by the runner.
 func (h *Hub) RegisterDaemonWithRuns(daemonID, instance string, capacity int, initialRuns []string, authoritative bool) *DaemonConn {
+	return h.RegisterDaemonWithRunStates(daemonID, instance, capacity, initialRuns, nil, 0, authoritative)
+}
+
+// RegisterDaemonWithRunStates adds a connection for a process of the daemon,
+// atomically pre-populating both active runs and draining (canceled/stale) runs
+// before publishing the connection to dispatchers.
+func (h *Hub) RegisterDaemonWithRunStates(daemonID, instance string, capacity int, activeRuns, drainingRuns []string, drainingTTL time.Duration, authoritative bool) *DaemonConn {
 	conn := &DaemonConn{
 		DaemonID: daemonID,
 		Instance: instance,
@@ -165,8 +313,11 @@ func (h *Hub) RegisterDaemonWithRuns(daemonID, instance string, capacity int, in
 		Send:     make(chan *corev1.ServerMessage, 64),
 		Done:     make(chan struct{}),
 	}
-	if len(initialRuns) > 0 {
-		conn.TrackRuns(initialRuns)
+	if len(activeRuns) > 0 {
+		conn.TrackRuns(activeRuns)
+	}
+	for _, id := range drainingRuns {
+		conn.TrackDrainingRun(id, drainingTTL)
 	}
 	h.mu.Lock()
 	kept := h.daemons[daemonID][:0]
@@ -175,6 +326,7 @@ func (h *Hub) RegisterDaemonWithRuns(daemonID, instance string, capacity int, in
 			close(prev.Done)
 			if !authoritative {
 				conn.TrackRuns(prev.SnapshotRuns())
+				conn.trackDrainingDeadlines(prev.SnapshotDraining())
 			}
 			continue
 		}

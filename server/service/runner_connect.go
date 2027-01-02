@@ -112,14 +112,15 @@ func (s *RunnerService) Connect(stream corev1.RunnerService_ConnectServer) error
 		}
 		s.registerEventsConn(conn)
 	} else {
-		restoredRunIDs, restoredEpochs, cancels := s.reconcileRunnerActiveLeasesOnConnect(ctx, runner.GetId(), instanceKey, reg)
+		restoredRunIDs, drainingRunIDs, restoredEpochs, cancels := s.reconcileRunnerActiveLeasesOnConnect(ctx, runner.GetId(), instanceKey, reg)
 		staleCancels = cancels
 		for runID, epoch := range restoredEpochs {
 			activeRunEpochs[runID] = epoch
 		}
-		// Pre-populate restored in-flight runs atomically before publishing conn
-		// to the hub so concurrent dispatchers immediately see occupied slots.
-		conn = s.hub.RegisterDaemonWithRuns(runner.GetId(), instanceKey, capacity, restoredRunIDs, reg.GetActiveRunsReported())
+		// Pre-populate restored in-flight and draining runs atomically before
+		// publishing conn to the hub so concurrent dispatchers immediately see
+		// occupied slots until termination is confirmed.
+		conn = s.hub.RegisterDaemonWithRunStates(runner.GetId(), instanceKey, capacity, restoredRunIDs, drainingRunIDs, defaultDrainingRunTTL, reg.GetActiveRunsReported())
 		s.untrackStandbyDaemon(runner.GetId())
 	}
 
@@ -257,24 +258,42 @@ func (s *RunnerService) Connect(stream corev1.RunnerService_ConnectServer) error
 			if hb != nil && hb.GetActiveRunsReported() {
 				bounded := boundedReportedActiveRuns(hb.GetActiveRuns(), conn.Capacity)
 				reported := make(map[string]int, len(bounded))
+				reportedActive := make(map[string]struct{}, len(bounded))
 				for _, ar := range bounded {
 					rid := strings.TrimSpace(ar.GetRunId())
 					ep := int(ar.GetExecutionEpoch())
 					if rid == "" || ep <= 0 {
 						continue
 					}
-					if _, dup := reported[rid]; dup {
+					if _, dup := reportedActive[rid]; dup {
 						continue
 					}
-					if _, owned := s.verifyRunnerOwnsRun(ctx, runner.GetId(), rid); !owned {
+					run, owned := s.verifyRunnerOwnsRun(ctx, runner.GetId(), rid)
+					if !owned {
 						conn.UntrackRun(rid)
 						untrackActiveEpoch(rid)
+						continue
+					}
+					reportedActive[rid] = struct{}{}
+					if run.Phase == "completed" || (run.ExecutionEpoch > 0 && run.ExecutionEpoch != ep) {
+						untrackActiveEpoch(rid)
+						conn.TrackDrainingRun(rid, defaultDrainingRunTTL)
+						conn.TrySend(&corev1.ServerMessage{
+							Payload: &corev1.ServerMessage_CancelRun{
+								CancelRun: &corev1.CancelAssignedRun{
+									RunId:          rid,
+									ExecutionEpoch: int32(ep),
+									Reason:         firstNonEmptyString(strings.TrimSpace(run.Reason), "canceled"),
+								},
+							},
+						})
 						continue
 					}
 					reported[rid] = ep
 					conn.TrackRun(rid)
 					trackActiveEpoch(rid, ep)
 				}
+				conn.ReconcileDrainingRuns(reportedActive)
 				epochsSnapshot = reported
 			} else {
 				activeMu.Lock()
@@ -287,7 +306,24 @@ func (s *RunnerService) Connect(stream corev1.RunnerService_ConnectServer) error
 			nextIdleAt, staleRuns := s.runnerHeartbeat(ctx, runner.GetId(), conn, epochsSnapshot, idleStatusAt, now)
 			for _, staleRunID := range staleRuns {
 				untrackActiveEpoch(staleRunID)
-				conn.UntrackRun(staleRunID)
+				if hb != nil && hb.GetActiveRunsReported() {
+					if ep, ok := epochsSnapshot[staleRunID]; ok {
+						conn.TrackDrainingRun(staleRunID, defaultDrainingRunTTL)
+						conn.TrySend(&corev1.ServerMessage{
+							Payload: &corev1.ServerMessage_CancelRun{
+								CancelRun: &corev1.CancelAssignedRun{
+									RunId:          staleRunID,
+									ExecutionEpoch: int32(ep),
+									Reason:         "canceled",
+								},
+							},
+						})
+						continue
+					}
+					conn.UntrackRun(staleRunID)
+				} else {
+					conn.MarkRunDraining(staleRunID, defaultDrainingRunTTL)
+				}
 			}
 			if nextIdleAt.IsZero() {
 				if s.leases != nil && (lastConnLeaseAt.IsZero() || now.Sub(lastConnLeaseAt) >= runnerConnBusyRenewEvery) {
@@ -329,7 +365,7 @@ func (s *RunnerService) Connect(stream corev1.RunnerService_ConnectServer) error
 				untrackActiveEpoch(upd.GetRunId())
 				continue
 			}
-			if run.ExecutionEpoch == int(upd.GetExecutionEpoch()) {
+			if run.Phase != "completed" && run.ExecutionEpoch == int(upd.GetExecutionEpoch()) {
 				trackActiveEpoch(upd.GetRunId(), int(upd.GetExecutionEpoch()))
 			}
 			finished := s.handleWorkflowRunUpdate(ctx, runner.GetId(), conn, upd)
@@ -493,25 +529,6 @@ func (s *RunnerService) handleWorkflowRunUpdate(ctx context.Context, runnerID st
 	_ = s.Workflows.AckDispatch(ctx, runID, epoch)
 	_ = s.Workflows.RenewLease(ctx, runID, epoch, defaultRunnerLeaseTTL)
 
-	if upd.GetLogChunk() != "" {
-		stream := firstNonEmptyString(strings.TrimSpace(upd.GetStream()), "stdout")
-		if inserted, seq, err := s.Workflows.AppendRunLog(ctx, runID, epoch, upd.GetClientSeq(), stream, upd.GetLogChunk()); err == nil && inserted {
-			if s.watch != nil {
-				s.watch.NotifyRunLog(ctx, runID, notification.RunLogSignal{
-					Seq:            seq,
-					ExecutionEpoch: upd.GetExecutionEpoch(),
-					Stream:         stream,
-					Chunk:          upd.GetLogChunk(),
-				})
-			}
-		} else if errors.Is(err, storage.ErrStaleEpoch) {
-			conn.UntrackRun(runID)
-			return true
-		}
-	}
-	for k, v := range upd.GetOutputs() {
-		_ = s.Workflows.SetRunOutput(ctx, runID, epoch, k, v)
-	}
 	sendAck := func() {
 		if upd.GetClientSeq() > 0 {
 			conn.TrySend(&corev1.ServerMessage{
@@ -524,6 +541,35 @@ func (s *RunnerService) handleWorkflowRunUpdate(ctx context.Context, runnerID st
 				},
 			})
 		}
+	}
+	if upd.GetLogChunk() != "" {
+		stream := firstNonEmptyString(strings.TrimSpace(upd.GetStream()), "stdout")
+		if inserted, seq, err := s.Workflows.AppendRunLog(ctx, runID, epoch, upd.GetClientSeq(), stream, upd.GetLogChunk()); err == nil && inserted {
+			if s.watch != nil {
+				s.watch.NotifyRunLog(ctx, runID, notification.RunLogSignal{
+					Seq:            seq,
+					ExecutionEpoch: upd.GetExecutionEpoch(),
+					Stream:         stream,
+					Chunk:          upd.GetLogChunk(),
+				})
+			}
+		} else if errors.Is(err, storage.ErrStaleEpoch) && !upd.GetFinal() {
+			conn.MarkRunDraining(runID, defaultDrainingRunTTL)
+			conn.TrySend(&corev1.ServerMessage{
+				Payload: &corev1.ServerMessage_CancelRun{
+					CancelRun: &corev1.CancelAssignedRun{
+						RunId:          runID,
+						ExecutionEpoch: upd.GetExecutionEpoch(),
+						Reason:         "canceled",
+					},
+				},
+			})
+			sendAck()
+			return false
+		}
+	}
+	for k, v := range upd.GetOutputs() {
+		_ = s.Workflows.SetRunOutput(ctx, runID, epoch, k, v)
 	}
 	if !upd.GetFinal() {
 		sendAck()
@@ -588,8 +634,9 @@ func (s *RunnerService) handleWorkflowRunUpdate(ctx context.Context, runnerID st
 //
 // When reg.ActiveRunsReported is true (upgraded runners), the runner's active
 // run list is verified against active DB leases for runnerID; verified active
-// runs are restored and renewed, while runs whose leases already expired or
-// were revoked are queued for CancelAssignedRun.
+// runs are restored and renewed, while owned runs whose leases already expired
+// or were revoked are queued for CancelAssignedRun and tracked as draining so
+// their local slots stay reserved until termination is confirmed.
 //
 // When reg.ActiveRunsReported is false (existing v0.5.0 runners), all active
 // DB leases matching (runnerID, instanceKey) are restored to reserve capacity,
@@ -598,10 +645,10 @@ func (s *RunnerService) reconcileRunnerActiveLeasesOnConnect(
 	ctx context.Context,
 	runnerID, instanceKey string,
 	reg *corev1.RegisterRunner,
-) (restoredRunIDs []string, restoredEpochs map[string]int, staleCancels []*corev1.CancelAssignedRun) {
+) (restoredRunIDs []string, drainingRunIDs []string, restoredEpochs map[string]int, staleCancels []*corev1.CancelAssignedRun) {
 	restoredEpochs = map[string]int{}
 	if s == nil || s.Workflows == nil || runnerID == "" {
-		return []string{}, restoredEpochs, nil
+		return []string{}, nil, restoredEpochs, nil
 	}
 
 	if reg != nil && reg.GetActiveRunsReported() {
@@ -624,7 +671,7 @@ func (s *RunnerService) reconcileRunnerActiveLeasesOnConnect(
 				seen[rid] = struct{}{}
 				restoredRunIDs = append(restoredRunIDs, rid)
 			}
-			return restoredRunIDs, restoredEpochs, nil
+			return restoredRunIDs, nil, restoredEpochs, nil
 		}
 		leaseByRun := make(map[string]storage.WorkflowLeaseRecord, len(allLeases))
 		for _, l := range allLeases {
@@ -646,11 +693,14 @@ func (s *RunnerService) reconcileRunnerActiveLeasesOnConnect(
 			leaseMatches := ok && l.ExecutionEpoch == ep &&
 				(strings.TrimSpace(ar.GetLeaseId()) == "" || l.LeaseID == "" || strings.TrimSpace(ar.GetLeaseId()) == l.LeaseID)
 			if !leaseMatches {
-				staleCancels = append(staleCancels, &corev1.CancelAssignedRun{
-					RunId:          rid,
-					ExecutionEpoch: int32(ep),
-					Reason:         "lease_expired",
-				})
+				if run, owned := s.verifyRunnerOwnsRun(ctx, runnerID, rid); owned {
+					drainingRunIDs = append(drainingRunIDs, rid)
+					staleCancels = append(staleCancels, &corev1.CancelAssignedRun{
+						RunId:          rid,
+						ExecutionEpoch: int32(ep),
+						Reason:         firstNonEmptyString(strings.TrimSpace(run.Reason), "lease_expired"),
+					})
+				}
 				continue
 			}
 			restoredRunIDs = append(restoredRunIDs, rid)
@@ -658,7 +708,7 @@ func (s *RunnerService) reconcileRunnerActiveLeasesOnConnect(
 			_ = s.Workflows.AckDispatch(ctx, rid, ep)
 			_ = s.Workflows.RenewLease(ctx, rid, ep, defaultRunnerLeaseTTL)
 		}
-		return restoredRunIDs, restoredEpochs, staleCancels
+		return restoredRunIDs, drainingRunIDs, restoredEpochs, staleCancels
 	}
 
 	// Legacy runner (active_runs_reported == false): restore active leases owned
@@ -666,7 +716,7 @@ func (s *RunnerService) reconcileRunnerActiveLeasesOnConnect(
 	leases, err := s.Workflows.ListActiveRunnerLeases(ctx, runnerID, instanceKey)
 	if err != nil {
 		// Return nil so RegisterDaemonWithRuns still preserves prev.SnapshotRuns().
-		return nil, restoredEpochs, nil
+		return nil, nil, restoredEpochs, nil
 	}
 	restoredRunIDs = make([]string, 0, len(leases))
 	for _, l := range leases {
@@ -679,7 +729,7 @@ func (s *RunnerService) reconcileRunnerActiveLeasesOnConnect(
 			_ = s.Workflows.RenewLease(ctx, l.RunID, l.ExecutionEpoch, defaultRunnerLeaseTTL)
 		}
 	}
-	return restoredRunIDs, restoredEpochs, nil
+	return restoredRunIDs, nil, restoredEpochs, nil
 }
 
 func (s *RunnerService) runnerHeartbeat(ctx context.Context, runnerID string, conn *runnerhub.DaemonConn, activeEpochs map[string]int, idleStatusAt, now time.Time) (time.Time, []string) {
