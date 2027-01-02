@@ -405,6 +405,7 @@ Living holistic design documents in `docs/design/` (see [AGENTS.md](AGENTS.md) f
 - [43_file_backed_slice_config.md](43_file_backed_slice_config.md): `version: 2` `.gitslice/config.yaml` folder policy and `.gitslice/workflows/*.yaml`, account-root file-backed slice manifests (`//<account>/.gitslice/slices/<slice>.yaml`), and custom slice path validation
 - [44_agent_push_notifications.md](44_agent_push_notifications.md): push-based notifications (`NotificationService.WatchEvents` with multi-run `log_after_seq` replay & `run.log.gap`), stream keepalives, runner event socket, and `gs workflow watch`
 - [45_warm_build_cache_and_gc.md](45_warm_build_cache_and_gc.md): warm build-cache slices (`.gitslice/config.yaml` `cache:`, `CacheService`), hybrid FastCDC chunking, online object-store GC, and local `gs cache` pruning
+- [46_agent_native_build_system.md](46_agent_native_build_system.md): agent-native polyglot build system (standalone zero-dependency `build/` module with 11 isolated language plugins, action-level & per-test CAS, public-API early cutoff, definition-level reachability & effect profiles, structured `DiagnosticIR`, VFS dependency tracing, and `BuildAttestation`)
 
 Historical and operational references:
 

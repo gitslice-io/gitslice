@@ -16,6 +16,7 @@ import (
 	"gitslice.io/gitslice/cli/internal/cmd/auth"
 	"gitslice.io/gitslice/cli/internal/cmd/blame"
 	"gitslice.io/gitslice/cli/internal/cmd/browse"
+	buildcmd "gitslice.io/gitslice/cli/internal/cmd/build"
 	"gitslice.io/gitslice/cli/internal/cmd/cache"
 	"gitslice.io/gitslice/cli/internal/cmd/changeset"
 	"gitslice.io/gitslice/cli/internal/cmd/claims"
@@ -274,6 +275,9 @@ func (r Runner) rootCommand() *cobra.Command {
 	)
 	addGroup(groupWorkspace, history.NewCommands(app, opts, r.historyDeps())...)
 	addGroup(groupWorkspace, workflow.NewCICommand(app, opts, r.workflowDeps()))
+	addGroup(groupWorkspace, buildcmd.NewCommands(app, opts, buildcmd.Deps{
+		ObjectCacheRoot: func() string { return cache.ObjectCacheRoot(app) },
+	})...)
 	addGroup(groupWorkspace, blame.NewCommand(app, opts))
 	addGroup(groupWorkspace, search.NewCommand(app, opts))
 	addGroup(groupWorkspace, codeintelcmd.NewCommand(app, opts))

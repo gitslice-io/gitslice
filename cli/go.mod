@@ -9,6 +9,7 @@ require (
 	github.com/peterh/liner v1.2.2
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.9
+	gitslice.io/gitslice/build v0.1.0
 	gitslice.io/gitslice/client v0.3.0
 	gitslice.io/gitslice/client/fusefs v0.3.0
 	gitslice.io/gitslice/client/nfsfs v0.3.0
@@ -38,6 +39,7 @@ require (
 )
 
 replace (
+	gitslice.io/gitslice/build => ../build
 	gitslice.io/gitslice/contracts => ../contracts
 	gitslice.io/gitslice/proto => ../proto
 )

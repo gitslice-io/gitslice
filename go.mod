@@ -72,6 +72,7 @@ require (
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/spf13/pflag v1.0.9 // indirect
 	github.com/yuin/goldmark v1.8.6 // indirect
+	gitslice.io/gitslice/build v0.1.0 // indirect
 	gitslice.io/gitslice/client/fusefs v0.3.0 // indirect
 	gitslice.io/gitslice/client/nfsfs v0.3.0 // indirect
 	gitslice.io/gitslice/codeintel v0.1.0 // indirect
@@ -84,3 +85,5 @@ require (
 	golang.org/x/text v0.23.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20240814211410-ddb44dafa142 // indirect
 )
+
+replace gitslice.io/gitslice/build => ./build

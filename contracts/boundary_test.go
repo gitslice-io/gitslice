@@ -79,6 +79,7 @@ func TestContractsModuleArchitectureBoundaries(t *testing.T) {
 		"gitslice.io/gitslice/client",
 		"gitslice.io/gitslice/vfs",
 		"gitslice.io/gitslice/codeintel",
+		"gitslice.io/gitslice/build",
 		"github.com/grpc-ecosystem/grpc-gateway",
 		"github.com/spf13/cobra",
 		"github.com/jackc/pgx",

@@ -69,6 +69,11 @@ func TestWorkspaceModuleDependencyDAG(t *testing.T) {
 			allowedReplaces: map[string]bool{},
 		},
 		{
+			dir:             "build",
+			allowedGitslice: map[string]bool{},
+			allowedReplaces: map[string]bool{},
+		},
+		{
 			dir: "contracts",
 			allowedGitslice: map[string]bool{
 				"gitslice.io/gitslice/proto": true,
@@ -93,6 +98,7 @@ func TestWorkspaceModuleDependencyDAG(t *testing.T) {
 			dir: "server",
 			allowedGitslice: map[string]bool{
 				"gitslice.io/gitslice/proto":     true,
+				"gitslice.io/gitslice/build":     true,
 				"gitslice.io/gitslice/contracts": true,
 				"gitslice.io/gitslice/codeintel": true,
 				"gitslice.io/gitslice/core":      true,
@@ -100,6 +106,7 @@ func TestWorkspaceModuleDependencyDAG(t *testing.T) {
 			},
 			allowedReplaces: map[string]bool{
 				"gitslice.io/gitslice/proto":     true,
+				"gitslice.io/gitslice/build":     true,
 				"gitslice.io/gitslice/contracts": true,
 				"gitslice.io/gitslice/codeintel": true,
 			},
@@ -108,6 +115,7 @@ func TestWorkspaceModuleDependencyDAG(t *testing.T) {
 			dir: "cli",
 			allowedGitslice: map[string]bool{
 				"gitslice.io/gitslice/proto":         true,
+				"gitslice.io/gitslice/build":         true,
 				"gitslice.io/gitslice/contracts":     true,
 				"gitslice.io/gitslice/codeintel":     true,
 				"gitslice.io/gitslice/core":          true,
@@ -117,6 +125,7 @@ func TestWorkspaceModuleDependencyDAG(t *testing.T) {
 			},
 			allowedReplaces: map[string]bool{
 				"gitslice.io/gitslice/proto":     true,
+				"gitslice.io/gitslice/build":     true,
 				"gitslice.io/gitslice/contracts": true,
 				"gitslice.io/gitslice/codeintel": true,
 			},
@@ -125,6 +134,7 @@ func TestWorkspaceModuleDependencyDAG(t *testing.T) {
 			dir: ".",
 			allowedGitslice: map[string]bool{
 				"gitslice.io/gitslice/proto":         true,
+				"gitslice.io/gitslice/build":         true,
 				"gitslice.io/gitslice/contracts":     true,
 				"gitslice.io/gitslice/codeintel":     true,
 				"gitslice.io/gitslice/core":          true,
@@ -137,6 +147,7 @@ func TestWorkspaceModuleDependencyDAG(t *testing.T) {
 			},
 			allowedReplaces: map[string]bool{
 				"gitslice.io/gitslice/proto":     true,
+				"gitslice.io/gitslice/build":     true,
 				"gitslice.io/gitslice/contracts": true,
 				"gitslice.io/gitslice/codeintel": true,
 				"gitslice.io/gitslice/server":    true,

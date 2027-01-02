@@ -90,6 +90,7 @@ defaults:
         - go.sum
         - proto/go.mod
         - proto/go.sum
+        - build/go.mod
         - contracts/go.mod
         - contracts/go.sum
         - codeintel/go.mod
@@ -141,12 +142,12 @@ checks:
   vet:
     description: "go vet across all Go modules"
     paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work"]
-    run: 'for dir in proto contracts codeintel server cli .; do (cd "$dir" && GOWORK=off go vet ./...) || exit 1; done'
+    run: 'for dir in proto build contracts codeintel server cli .; do (cd "$dir" && GOWORK=off go vet ./...) || exit 1; done'
 
   test:
     description: "Go unit tests across all Go modules"
     paths: ["**/*.go", "**/go.mod", "**/go.sum", "go.work", "server/postgres/migrations/**", "server/postgres/migrations_mysql/**"]
-    run: 'for dir in proto contracts codeintel server cli .; do (cd "$dir" && env -u GITSLICE_TEST_DATABASE_URL -u GITSLICE_TEST_MYSQL_URL GOWORK=off go test ./...) || exit 1; done'
+    run: 'for dir in proto build contracts codeintel server cli .; do (cd "$dir" && env -u GITSLICE_TEST_DATABASE_URL -u GITSLICE_TEST_MYSQL_URL GOWORK=off go test ./...) || exit 1; done'
 
   build:
     description: "Build the gs CLI and server, and gs for macOS and Windows"

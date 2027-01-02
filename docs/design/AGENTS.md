@@ -43,6 +43,7 @@ Update the owning document when changing behavior, invariants, data models, or a
 | Account-root file-backed slice manifests (`//<account>/.gitslice/slices/<slice>.yaml`) and custom slice path rules | `43_file_backed_slice_config.md` |
 | Real-time event streaming (`NotificationService.WatchEvents`), durable `eventbus`/`domain_events` cursors, stream keepalives, runner event socket, `gs workflow watch`, web `LiveEventsProvider` | `44_agent_push_notifications.md` |
 | Warm build-cache slices (`.gitslice/config.yaml` `cache:`, `CacheService`), hybrid FastCDC chunking, online object-store GC, and local `gs cache` pruning | `45_warm_build_cache_and_gc.md` |
+| Agent-native polyglot build system (`build/` standalone zero-dependency module: `build/graph`, `build/earlycutoff`, `build/symgraph`, `build/diag`, `build/cache`, `build/workspace`, `build/exec`, `build/lang/*`, `build/engine`, plus `cli/internal/buildadapter`, `cli/internal/cmd/build`, `BuildService`, action CAS, per-test reachability, effect profiles, `DiagnosticIR`, `BuildAttestation`) | `46_agent_native_build_system.md` |
 
 ## Document Structure & Reference Hygiene
 

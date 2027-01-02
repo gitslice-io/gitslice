@@ -74,6 +74,13 @@ gs show <commit-id-or-prefix|changeset> [--full] [--name-only] [--stat] [-p] [-U
 gs blame <path> [--lines start,end] [--slice s]
 gs ci [--stream] [--cpus <n>] [--memory <size>]      # run workspace checks locally (records user_attestation evidence; prints failure tails)
 gs ci logs [check] [--all] [--tail n]                # print saved logs from the last local gs ci run
+gs build [targets...] [--tier 0|1|2] [--affected] [--strict] [--sandbox] [--trace-deps] [--cross-os] [--no-cache] [--json] # native-toolchain orchestrator backed by Action CAS and readable artifact bundles
+gs build graph [targets...] [--affected] [--strict] [--sandbox] [--trace-deps] [--tier 0|1|2] [--json]                     # inspect inferred build graph, required checks, and reuse policy plan
+gs build explain <action-id|target> [--diff-inputs] [--logs] [--json]                                                      # inspect diagnostics, reuse reason, trace counts, artifact path, and input diffs
+gs build artifacts <action-id|target> [--file SUMMARY.md|output.log|inputs.json|trace.json|...] [--json]                   # read human-readable intermediate result bundles
+gs build stats|prune [--max-gb N] [--dry-run] [--json]                                                                     # inspect or prune local Action CAS and artifact bundles
+gs verify [targets...] [--tier 0|1|2] [--affected] [--strict] [--sandbox] [--trace-deps] [--audit-spec] [--json]           # tiered agent verification (--strict auto-enables Linux sandbox for full coverage)
+gs test [targets...] [--affected] [--strict] [--sandbox] [--trace-deps] [--failed] [--last] [--slowest N] [--json]         # full polyglot unit tests backed by Action CAS, Linux sandbox, and live tracing
 ```
 
 (`gs create`, `gs modify`, and `gs submit` remain available as compatibility aliases for `gs push` and `gs land`.)

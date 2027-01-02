@@ -10,10 +10,11 @@ Gitslice is a Git-compatible source graph system built around native slices, cha
 | --- | --- | --- |
 | `cmd/gitslice-server`, `cmd/gs`, `cmd/gitslice-admin` | Thin root binary shims preserving `go install gitslice.io/gitslice/cmd/gs@latest` | — |
 | `proto/` (`gitslice.io/gitslice/proto`) | Canonical protobuf API (`proto/core/v1`) & `.gitslice/*.yaml` config schemas (`proto/config/v1`, `proto/config/v2`) | [proto/AGENTS.md](proto/AGENTS.md), `.agents/skills/proto-change/SKILL.md` |
+| `build/` (`gitslice.io/gitslice/build`) | Standalone zero-dependency native-toolchain build orchestrator: target DAG, `gs-action-v2` keys & centralized cache-reuse policy (`build/graph`), normalized Diagnostic IR (`build/diag`), pluggable `Store` + human-readable artifact bundles (`build/cache`), `Workspace` + `vfstrace` (`build/workspace`), `Executor` + Linux `strace` tracer (`build/exec`), 11 isolated language plugins (`build/lang/*`), and neutral orchestrator (`build/engine`) | — |
 | `contracts/` (`gitslice.io/gitslice/contracts`) | Pure shared contracts, YAML config parsers (`configvalidate`, `workflowspec`, `cachecfg`, `owners`, `mergerules`, `hooks`, `agentconfig`, `fileschema`, `slicemanifest`), `clientversion`, `codesearch`, `edgeclient`, `gitslicecfg`, `grpccomp`, `intents`, `keylock`, `mcpserver`, `merge`, `mergehunks`, `model`, `qoswire`, `rpclimits`, `secretmask`, `servicetoken`, `usernames` | [contracts/AGENTS.md](contracts/AGENTS.md) |
 | `codeintel/` (`gitslice.io/gitslice/codeintel`) | Standalone pure-Go CodeIntel engine: streaming SCIP codec, content-addressed Zstd binary shards & O(changed) deltas, 11-language semantic impact/code-map & early-cutoff fingerprinting, tree-scoped draft overlays, Patience diff-mapping, and Tier-1 heuristic fallback | — |
 | `server/` (`gitslice.io/gitslice/server`) | Backend wiring (`server/`), RPC services (`server/service/`, `server/service/cache/`, `server/service/codeintel/`, `server/service/issue/`, `server/service/notification/`, `server/service/release/`, `server/service/secret/`, `server/service/internal/svckit/`), storage/Postgres (`server/postgres/`, `server/storage/`), and server-private packages under `server/internal/` (including `derived`, `logging`, `projector`, `searchshard`) | [server/AGENTS.md](server/AGENTS.md), [server/postgres/AGENTS.md](server/postgres/AGENTS.md) |
-| `cli/` (`gitslice.io/gitslice/cli`) | Cobra CLI (`cli/`), `cli/mountd/`, standalone `cli/cmd/gs`, and CLI-private daemon packages under `cli/internal/` | [cli/AGENTS.md](cli/AGENTS.md) |
+| `cli/` (`gitslice.io/gitslice/cli`) | Cobra CLI (`cli/`), `cli/mountd/`, standalone `cli/cmd/gs`, and CLI-private daemon packages under `cli/internal/` (including the thin `cli/internal/buildadapter` bridging `.gs/` snapshots to `build/workspace.Provider`) | [cli/AGENTS.md](cli/AGENTS.md) |
 | `deploy/` | Self-hosted Docker Compose + Caddy (`h2c`) and Kubernetes Helm chart (`gitslice/deploy`) | [deploy/AGENTS.md](deploy/AGENTS.md) |
 | `ci/` | Path filter (`ci/gh-path-filter`) and pinned `buf`/protoc installers (`ci/proto`); Go CI container image lives at `.gitslice/Dockerfile` | — |
 | `tests/` | Real-Postgres CLI/RPC e2e (`tests/cli`, `tests/rpc`), in-memory CLI↔Server integration (`tests/climem`), self-hosted e2e (`tests/selfhost`), opt-in `-tags load` tests, and benchmarks | `.agents/skills/selfhost-e2e/SKILL.md` |
@@ -29,7 +30,7 @@ Sibling domains and independently released Go library slices live outside `//git
 - `//gitslice/ops` (`gitslice/ops`) — Production VM runbooks, Cloud Build pipelines, release scripts, and `ops/mirror`.
 - `//gitslice/loops` (`gitslice/loops`) — Private slice housing prompts, state ledgers, and daily reports for autonomous self-improvement engineering loops (separate from production `//gitslice/ops`).
 - `//gitslice/plugins` (`gitslice/plugins`) — First-party Gitslice IDE/agent plugins.
-- Narrow Go slices inside `//gitslice/src`: `gitslice/codeintel` (`proto`, `contracts`, `codeintel`), `gitslice/server` (`proto`, `contracts`, `codeintel`, `server`), and `gitslice/cli` (`proto`, `contracts`, `cli`). `codeintel/` stays pure (depends only on `core/` and `contracts/codesearch`); `server/` consumes `codeintel/`, `contracts/`, `proto/`, and released `core`/`vfs`; `cli/` consumes `contracts/`, `proto/`, and released `core`/`client*` (and may consume `codeintel/` without pulling `server/` or `vfs/`).
+- Narrow Go slices inside `//gitslice/src`: `gitslice/codeintel` (`proto`, `contracts`, `codeintel`), `gitslice/server` (`proto`, `contracts`, `codeintel`, `server`), and `gitslice/cli` (`proto`, `build`, `contracts`, `cli`). `build/` is a pure-stdlib leaf module with zero external or Gitslice dependencies; `codeintel/` stays pure (depends only on `core/` and `contracts/codesearch`); `server/` consumes `codeintel/`, `contracts/`, `proto/`, and released `core`/`vfs`; `cli/` consumes `build/`, `contracts/`, `proto/`, and released `core`/`client*` (and may consume `codeintel/` without pulling `server/` or `vfs/`).
 
 Keep packages split into one focused file per feature or responsibility (aim for <600 lines; split by responsibility, not size) with tests beside what they test. Design source of truth lives under `docs/design/` — follow [docs/design/AGENTS.md](docs/design/AGENTS.md) when updating or consolidating design specs (rewrite existing sections in place rather than appending dated phases or creating one-off numbered proposals).
 
@@ -116,12 +117,12 @@ Coding agents with `writer` or `admin` role on `gitslice/gitslice` can inspect r
 
 ## Verification
 
-For per-area targeted commands and the `## Verification` receipt template, see [docs/verification/verification-map.md](docs/verification/verification-map.md). Default local gate (root `go test ./...` silently skips all 5 sub-modules — always run `make test` or the multi-module loop):
+For per-area targeted commands and the `## Verification` receipt template, see [docs/verification/verification-map.md](docs/verification/verification-map.md). Default local gate (root `go test ./...` silently skips all 6 sub-modules — always run `make test` or the multi-module loop):
 
 ```bash
 gofmt -l .
 make vet
-make test  # for dir in proto contracts codeintel server cli .; do (cd "$dir" && GOWORK=off go test ./...); done
+make test  # for dir in proto build contracts codeintel server cli .; do (cd "$dir" && GOWORK=off go test ./...); done
 go build ./cmd/...
 gs validate --local
 ```

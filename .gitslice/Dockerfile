@@ -21,8 +21,10 @@ COPY contracts/go.mod contracts/go.sum ./contracts/
 COPY codeintel/go.mod codeintel/go.sum ./codeintel/
 COPY server/go.mod server/go.sum ./server/
 COPY cli/go.mod cli/go.sum ./cli/
-RUN go mod download all \
+RUN (test -f build/go.mod || (mkdir -p build && printf 'module gitslice.io/gitslice/build\n\ngo 1.24\n' > build/go.mod)) \
+ && go mod download all \
  && (cd proto && GOWORK=off go mod download) \
+ && (cd build && GOWORK=off go mod download) \
  && (cd contracts && GOWORK=off go mod download) \
  && (cd codeintel && GOWORK=off go mod download) \
  && (cd server && GOWORK=off go mod download) \

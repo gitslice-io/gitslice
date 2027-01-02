@@ -411,6 +411,8 @@ func TestGoBackendArchitectureBoundaries(t *testing.T) {
 	checkModuleReplaces(contractsDir, map[string]bool{
 		"gitslice.io/gitslice/proto": true,
 	})
+	buildDir := filepath.Join(root, "build")
+	checkModuleReplaces(buildDir, map[string]bool{})
 	protoDir := filepath.Join(root, "proto")
 	checkModuleReplaces(protoDir, map[string]bool{})
 	if _, err := os.Stat(filepath.Join(protoDir, "go.mod")); err == nil {
