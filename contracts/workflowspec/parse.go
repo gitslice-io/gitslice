@@ -290,9 +290,13 @@ func (c *rawConcurrencyConfig) UnmarshalYAML(value *yaml.Node) error {
 }
 
 type rawEventFilter struct {
-	Labels     []string `yaml:"labels"`
-	Slices     []string `yaml:"slices"`
-	ActorRoles []string `yaml:"actor_roles"`
+	Labels      []string `yaml:"labels"`
+	Slices      []string `yaml:"slices"`
+	ActorRoles  []string `yaml:"actor_roles"`
+	Verdicts    []string `yaml:"verdicts"`
+	Severities  []string `yaml:"severities"`
+	Mentioned   []string `yaml:"mentioned"`
+	ExcludeSelf *bool    `yaml:"exclude_self"`
 }
 
 type rawTriggerMap struct {
@@ -536,11 +540,46 @@ func convertEventFilter(raw *rawEventFilter) *EventFilter {
 	if raw == nil {
 		return nil
 	}
-	return &EventFilter{
+	out := &EventFilter{
 		Labels:     cloneStrings(raw.Labels),
 		Slices:     cloneStrings(raw.Slices),
 		ActorRoles: cloneStrings(raw.ActorRoles),
+		Verdicts:   normalizeLowerTokens(raw.Verdicts),
+		Severities: normalizeLowerTokens(raw.Severities),
+		Mentioned:  normalizeMentionTokens(raw.Mentioned),
 	}
+	if raw.ExcludeSelf != nil {
+		v := *raw.ExcludeSelf
+		out.ExcludeSelf = &v
+	}
+	return out
+}
+
+func normalizeLowerTokens(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if v := strings.ToLower(strings.TrimSpace(s)); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func normalizeMentionTokens(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		v := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(s), "@"))
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 type rawInputSpec struct {

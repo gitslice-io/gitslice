@@ -418,6 +418,16 @@ func CompileWorkflowFile(account, folder, configFile, localName string, data []b
 		ts.Changes = IntersectStringLists(raw.Changes, ts.Changes)
 		ts.Refs = IntersectStringLists(raw.Refs, ts.Refs)
 		ts.Filter = IntersectEventFilters(sharedFilter, ts.Filter)
+		if err := ValidateEventFilter(ts.Filter); err != nil {
+			return CompiledWorkflow{}, fmt.Errorf("workflow %s: on.%s: %w", localName, ts.Event, err)
+		}
+		if (ts.Event == "changeset.reviewed" || ts.Event == "changeset.commented") && (ts.Filter == nil || ts.Filter.ExcludeSelf == nil) {
+			if ts.Filter == nil {
+				ts.Filter = &EventFilter{}
+			}
+			v := true
+			ts.Filter.ExcludeSelf = &v
+		}
 		if ts.Class == TriggerClassPreSubmitComplete || ts.Class == TriggerClassPreSubmitPartial {
 			isPreSubmit = true
 		}

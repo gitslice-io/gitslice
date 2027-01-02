@@ -74,6 +74,18 @@ message OwnersSection {
 
   // When true, edits to agent harness guides, skill directories, and .gitslice/ config files require at least one human owner approval (never agent self-approval).
   bool protect_agent_harness = 3 [(field_doc) = {default_value: "false"}];
+
+  // Folder-wide agent approval policy (distinct non-author agent approvals, optionally constrained by model family).
+  AgentApprovalPolicy agent_approval = 4;
+
+  // Concise shorthand for agent_approval: { require: N, model_policy: any }.
+  int32 require_agent_approvals = 5 [(field_doc) = {default_value: "0"}];
+
+  // When true, open P0/P1 review threads block changeset submission.
+  bool require_resolved_p0_p1 = 6 [(field_doc) = {default_value: "false"}];
+
+  // When true, any active changes_requested formal review on the current patchset blocks submission.
+  bool block_on_changes_requested = 7 [(field_doc) = {default_value: "false"}];
 }
 
 // MergeSection configures merge policies and hot-file conflict resolution strategies inside .gitslice/config.yaml.

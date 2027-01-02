@@ -26,6 +26,42 @@ message OwnersFile {
 
   // When true, edits to agent harness guides (AGENTS.md, CLAUDE.md), skill directories (.claude/**, .agents/**, .codex/**, .agent/**, .gemini/**, .opencode/**, .pi/**), and .gitslice/config.yaml + .gitslice/automations/** require at least one human owner approval (never agent self-approval).
   bool protect_agent_harness = 5 [(field_doc) = {default_value: "false"}];
+
+  // Folder-wide agent approval policy (distinct non-author agent approvals, optionally constrained by model family).
+  AgentApprovalPolicy agent_approval = 6;
+
+  // Concise shorthand for agent_approval: { require: N, model_policy: any }.
+  int32 require_agent_approvals = 7 [(field_doc) = {default_value: "0"}];
+
+  // When true, open P0/P1 review threads block changeset submission.
+  bool require_resolved_p0_p1 = 8 [(field_doc) = {default_value: "false"}];
+
+  // When true, any active changes_requested formal review on the current patchset blocks submission.
+  bool block_on_changes_requested = 9 [(field_doc) = {default_value: "false"}];
+}
+
+// AgentApprovalPolicy requires distinct non-author agent approvals, optionally
+// constrained by canonical model family (e.g., openai, anthropic, google).
+message AgentApprovalPolicy {
+  // Minimum number of distinct non-author agent approvals required before submit (must be >= 0).
+  int32 require = 1 [(field_doc) = {default_value: "0"}];
+
+  // Model-family matching rule relative to the changeset author(s): "any", "same_family", "different_family", or "specific_family".
+  string model_policy = 2 [(field_doc) = {
+    default_value: "any"
+    allowed_values: [
+      "any",
+      "same_family",
+      "different_family",
+      "specific_family"
+    ]
+  }];
+
+  // Canonical model families allowed or required (for example, "openai", "anthropic", "google"). Required when model_policy is "specific_family".
+  repeated string model_families = 3;
+
+  // When true, only approvals with server-attested model identity (workflow-minted key or admin-enrolled agent default_model) count.
+  bool require_trusted_attestation = 4 [(field_doc) = {default_value: "false"}];
 }
 
 // OwnerRule defines review ownership and approval thresholds for matching paths.
@@ -44,4 +80,16 @@ message OwnerRule {
 
   // When true, agent-authored changesets matching this rule require at least one human approval from the rule's owners.
   bool require_human_review_for_agents = 5 [(field_doc) = {default_value: "false"}];
+
+  // Optional per-path agent approval policy (distinct non-author agent approvals).
+  AgentApprovalPolicy agent_approval = 6;
+
+  // Concise shorthand for agent_approval: { require: N, model_policy: any }.
+  int32 require_agent_approvals = 7 [(field_doc) = {default_value: "0"}];
+
+  // When true, open P0/P1 review threads block submission of changesets matching this rule.
+  bool require_resolved_p0_p1 = 8 [(field_doc) = {default_value: "false"}];
+
+  // When true, any active changes_requested formal review blocks submission of changesets matching this rule.
+  bool block_on_changes_requested = 9 [(field_doc) = {default_value: "false"}];
 }

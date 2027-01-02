@@ -219,6 +219,12 @@ message TriggerSet {
   EventTrigger issue_commented = 17;
   CompletionTrigger check_completed = 18;
   CompletionTrigger workflow_completed = 19;
+  // Fires when a formal review verdict (approved, changes_requested, or commented) is submitted on a changeset.
+  EventTrigger changeset_reviewed = 20;
+  // Fires when an inline or general review comment thread is created or replied to on a changeset.
+  EventTrigger changeset_commented = 21;
+  // Fires when an autonomous review loop escalates or converges for human attention.
+  EventTrigger changeset_escalated = 22;
 }
 
 message ChangesetTrigger {
@@ -319,6 +325,28 @@ message EventFilter {
       "reader"
     ]
   }];
+  // Match only formal review events with one of these verdicts ("approved", "changes_requested", or "commented").
+  repeated string verdicts = 4 [(field_doc) = {
+    allowed_values: [
+      "approved",
+      "changes_requested",
+      "commented"
+    ]
+  }];
+  // Match only review comment events tagged with one of these severities ("p0", "p1", "p2", "p3", or "nit").
+  repeated string severities = 5 [(field_doc) = {
+    allowed_values: [
+      "p0",
+      "p1",
+      "p2",
+      "p3",
+      "nit"
+    ]
+  }];
+  // Match only review/comment events that @mention one of these usernames or agent handles.
+  repeated string mentioned = 6;
+  // When true (default for review/comment triggers), ignore events authored by this workflow's own agent identity to prevent self-trigger loops.
+  optional bool exclude_self = 7 [(field_doc) = {default_value: "true"}];
 }
 
 // CheckDeclaration declares one check verdict owned by a workflow.

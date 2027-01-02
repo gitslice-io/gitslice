@@ -488,3 +488,126 @@ func TestIsProtectedAgentHarness(t *testing.T) {
 		t.Fatal("expected IsProtectedAgentHarness = false when protect_agent_harness is false")
 	}
 }
+
+func TestAgentApprovalAndReviewGateConfig(t *testing.T) {
+	doc := `
+version: 1
+agent_approval:
+  require: 1
+  model_policy: different_family
+  require_trusted_attestation: true
+require_resolved_p0_p1: true
+block_on_changes_requested: true
+owners:
+  - paths: ["api/**"]
+    agent_approval:
+      require: 2
+      model_policy: specific_family
+      model_families: ["Google", "OpenAI"]
+    require_resolved_p0_p1: true
+  - paths: ["web/**"]
+    owners: ["alice"]
+    require_agent_approvals: 1
+    block_on_changes_requested: true
+`
+	f, err := Parse("/acme/app", []byte(doc))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if f.AgentApproval == nil || f.AgentApproval.Require != 1 || f.AgentApproval.ModelPolicy != AgentModelPolicyDifferentFamily || !f.AgentApproval.RequireTrustedAttestation {
+		t.Fatalf("unexpected top-level AgentApproval: %+v", f.AgentApproval)
+	}
+	if !f.RequireResolvedP0P1 || !f.BlockOnChangesRequested {
+		t.Fatalf("expected top-level review gates true, got resolved=%v block=%v", f.RequireResolvedP0P1, f.BlockOnChangesRequested)
+	}
+	if len(f.Rules) != 2 {
+		t.Fatalf("len(Rules) = %d, want 2", len(f.Rules))
+	}
+	r0 := f.Rules[0]
+	if len(r0.Owners) != 0 || r0.Require != 0 {
+		t.Fatalf("agent-only rule should allow empty owners with require=0, got owners=%v require=%d", r0.Owners, r0.Require)
+	}
+	if r0.AgentApproval == nil || r0.AgentApproval.Require != 2 || r0.AgentApproval.ModelPolicy != AgentModelPolicySpecificFamily {
+		t.Fatalf("unexpected rule 0 AgentApproval: %+v", r0.AgentApproval)
+	}
+	if !reflect.DeepEqual(r0.AgentApproval.ModelFamilies, []string{"google", "openai"}) {
+		t.Fatalf("unexpected normalized ModelFamilies: %v", r0.AgentApproval.ModelFamilies)
+	}
+	r1 := f.Rules[1]
+	if r1.AgentApproval == nil || r1.AgentApproval.Require != 1 || r1.AgentApproval.ModelPolicy != AgentModelPolicyAny {
+		t.Fatalf("require_agent_approvals shorthand should normalize to AgentApproval{Require:1, ModelPolicy:any}, got %+v", r1.AgentApproval)
+	}
+	if !r1.BlockOnChangesRequested {
+		t.Fatal("expected rule 1 BlockOnChangesRequested=true")
+	}
+
+	// Unified config.yaml owners section should support the exact same fields.
+	unifiedDoc := `
+version: 2
+owners:
+  require_agent_approvals: 1
+  require_resolved_p0_p1: true
+  block_on_changes_requested: true
+  rules:
+    - paths: ["core/**"]
+      agent_approval:
+        require: 1
+        model_policy: same_family
+`
+	uf, ok, err := ParseConfig("/acme/app", []byte(unifiedDoc))
+	if err != nil || !ok || uf == nil {
+		t.Fatalf("ParseConfig() = (%+v, %v, %v)", uf, ok, err)
+	}
+	if uf.AgentApproval == nil || uf.AgentApproval.Require != 1 || uf.AgentApproval.ModelPolicy != AgentModelPolicyAny {
+		t.Fatalf("unexpected unified AgentApproval: %+v", uf.AgentApproval)
+	}
+	if !uf.RequireResolvedP0P1 || !uf.BlockOnChangesRequested {
+		t.Fatalf("expected unified review gates true, got %+v", uf)
+	}
+	if len(uf.Rules) != 1 || uf.Rules[0].AgentApproval == nil || uf.Rules[0].AgentApproval.ModelPolicy != AgentModelPolicySameFamily {
+		t.Fatalf("unexpected unified rule: %+v", uf.Rules)
+	}
+}
+
+func TestAgentApprovalValidationErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		doc  string
+	}{
+		{
+			name: "invalid model_policy",
+			doc:  "version: 1\nagent_approval:\n  require: 1\n  model_policy: random_model\n",
+		},
+		{
+			name: "specific_family without model_families",
+			doc:  "version: 1\nagent_approval:\n  require: 1\n  model_policy: specific_family\n",
+		},
+		{
+			name: "model_families with any policy",
+			doc:  "version: 1\nagent_approval:\n  require: 1\n  model_policy: any\n  model_families: [openai]\n",
+		},
+		{
+			name: "invalid family token",
+			doc:  "version: 1\nagent_approval:\n  require: 1\n  model_policy: specific_family\n  model_families: [\"bad space!\"]\n",
+		},
+		{
+			name: "negative require_agent_approvals",
+			doc:  "version: 1\nrequire_agent_approvals: -1\n",
+		},
+		{
+			name: "both agent_approval and require_agent_approvals",
+			doc:  "version: 1\nrequire_agent_approvals: 1\nagent_approval:\n  require: 1\n",
+		},
+		{
+			name: "negative agent_approval.require",
+			doc:  "version: 1\nagent_approval:\n  require: -2\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse("/acme/app", []byte(tc.doc)); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}

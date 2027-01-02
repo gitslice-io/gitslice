@@ -252,6 +252,21 @@ func triggersToProto(triggers []workflowspec.TriggerSpec) *configv2.TriggerSet {
 				Paths:  cloneStrings(tr.Paths),
 				Filter: eventFilterToProto(tr.Filter),
 			}
+		case "changeset.reviewed":
+			ts.ChangesetReviewed = &configv2.EventTrigger{
+				Paths:  cloneStrings(tr.Paths),
+				Filter: eventFilterToProto(tr.Filter),
+			}
+		case "changeset.commented":
+			ts.ChangesetCommented = &configv2.EventTrigger{
+				Paths:  cloneStrings(tr.Paths),
+				Filter: eventFilterToProto(tr.Filter),
+			}
+		case "changeset.escalated":
+			ts.ChangesetEscalated = &configv2.EventTrigger{
+				Paths:  cloneStrings(tr.Paths),
+				Filter: eventFilterToProto(tr.Filter),
+			}
 		case "push":
 			ts.Push = &configv2.PushTrigger{
 				Paths:   cloneStrings(tr.Paths),
@@ -318,11 +333,19 @@ func eventFilterToProto(f *workflowspec.EventFilter) *configv2.EventFilter {
 	if f == nil {
 		return nil
 	}
-	return &configv2.EventFilter{
+	out := &configv2.EventFilter{
 		Labels:     cloneStrings(f.Labels),
 		Slices:     cloneStrings(f.Slices),
 		ActorRoles: cloneStrings(f.ActorRoles),
+		Verdicts:   cloneStrings(f.Verdicts),
+		Severities: cloneStrings(f.Severities),
+		Mentioned:  cloneStrings(f.Mentioned),
 	}
+	if f.ExcludeSelf != nil {
+		v := *f.ExcludeSelf
+		out.ExcludeSelf = &v
+	}
+	return out
 }
 
 func checksToProto(checks map[string]workflowspec.CompiledCheck) map[string]*configv2.CheckDeclaration {
@@ -587,6 +610,18 @@ func stepToProto(s workflowspec.CompiledStep) *configv2.StepSpec {
 	}
 }
 
+func agentApprovalPolicyToProto(p *owners.AgentApprovalPolicy) *configv1.AgentApprovalPolicy {
+	if p == nil {
+		return nil
+	}
+	return &configv1.AgentApprovalPolicy{
+		Require:                   int32(p.Require),
+		ModelPolicy:               p.ModelPolicy,
+		ModelFamilies:             cloneStrings(p.ModelFamilies),
+		RequireTrustedAttestation: p.RequireTrustedAttestation,
+	}
+}
+
 // OwnersToProto converts a parsed owners.File to its canonical protobuf representation.
 func OwnersToProto(f *owners.File) *configv1.OwnersFile {
 	if f == nil {
@@ -597,6 +632,9 @@ func OwnersToProto(f *owners.File) *configv1.OwnersFile {
 		Dir:                         f.Dir,
 		RequireHumanReviewForAgents: f.RequireHumanReviewForAgents,
 		ProtectAgentHarness:         f.ProtectAgentHarness,
+		AgentApproval:               agentApprovalPolicyToProto(f.AgentApproval),
+		RequireResolvedP0P1:         f.RequireResolvedP0P1,
+		BlockOnChangesRequested:     f.BlockOnChangesRequested,
 	}
 	if len(f.Rules) > 0 {
 		out.Owners = make([]*configv1.OwnerRule, 0, len(f.Rules))
@@ -607,6 +645,9 @@ func OwnersToProto(f *owners.File) *configv1.OwnersFile {
 				Require:                     int32(r.Require),
 				RequireHuman:                int32(r.RequireHuman),
 				RequireHumanReviewForAgents: r.RequireHumanReviewForAgents,
+				AgentApproval:               agentApprovalPolicyToProto(r.AgentApproval),
+				RequireResolvedP0P1:         r.RequireResolvedP0P1,
+				BlockOnChangesRequested:     r.BlockOnChangesRequested,
 			})
 		}
 	}
@@ -819,6 +860,9 @@ func OwnersSectionToProto(f *owners.File) *configv1.OwnersSection {
 		Rules:                       pb.GetOwners(),
 		RequireHumanReviewForAgents: pb.GetRequireHumanReviewForAgents(),
 		ProtectAgentHarness:         pb.GetProtectAgentHarness(),
+		AgentApproval:               pb.GetAgentApproval(),
+		RequireResolvedP0P1:         pb.GetRequireResolvedP0P1(),
+		BlockOnChangesRequested:     pb.GetBlockOnChangesRequested(),
 	}
 }
 

@@ -112,9 +112,13 @@ type RunsOn struct {
 
 // EventFilter narrows event matching.
 type EventFilter struct {
-	Labels     []string `json:"labels,omitempty"`
-	Slices     []string `json:"slices,omitempty"`
-	ActorRoles []string `json:"actor_roles,omitempty"`
+	Labels      []string `json:"labels,omitempty"`
+	Slices      []string `json:"slices,omitempty"`
+	ActorRoles  []string `json:"actor_roles,omitempty"`
+	Verdicts    []string `json:"verdicts,omitempty"`
+	Severities  []string `json:"severities,omitempty"`
+	Mentioned   []string `json:"mentioned,omitempty"`
+	ExcludeSelf *bool    `json:"exclude_self,omitempty"`
 }
 
 // TriggerSpec represents one normalized trigger attached to a workflow.

@@ -716,3 +716,118 @@ func TestBasicVersion1ConfigBackwardCompatibility(t *testing.T) {
 		t.Fatalf("expected migration problem for v1 automations, got %+v", cfAuto.Problems)
 	}
 }
+
+func TestChangesetReviewCommentEscalatedTriggers(t *testing.T) {
+	wfYAML := []byte(`
+version: 2
+name: Neon Fixer
+on:
+  changeset.reviewed:
+    filter:
+      verdicts: [changes_requested]
+      severities: [p0, p1]
+  changeset.commented:
+    filter:
+      mentioned: ["neon-fixer"]
+  changeset.escalated: {}
+runs_on:
+  self_hosted: [runner-1]
+agent:
+  harness: claude
+  model: neon-2.5-pro
+  prompt: Fix P0/P1 findings
+`)
+	wf, err := CompileWorkflowFile("acme", "/acme/app", "/acme/app/.gitslice/workflows/neon-fixer.yaml", "neon-fixer", wfYAML, nil, nil)
+	if err != nil {
+		t.Fatalf("CompileWorkflowFile error: %v", err)
+	}
+	findTrigger := func(w CompiledWorkflow, event string) *TriggerSpec {
+		for i := range w.Triggers {
+			if w.Triggers[i].Event == event {
+				return &w.Triggers[i]
+			}
+		}
+		return nil
+	}
+	rev := findTrigger(wf, "changeset.reviewed")
+	com := findTrigger(wf, "changeset.commented")
+	esc := findTrigger(wf, "changeset.escalated")
+	if rev == nil || com == nil || esc == nil {
+		t.Fatalf("expected all three triggers populated, got %+v", wf.Triggers)
+	}
+	if rev.Filter == nil || rev.Filter.ExcludeSelf == nil || !*rev.Filter.ExcludeSelf {
+		t.Fatalf("expected ExcludeSelf default true on changeset.reviewed, got %+v", rev.Filter)
+	}
+	if com.Filter == nil || com.Filter.ExcludeSelf == nil || !*com.Filter.ExcludeSelf {
+		t.Fatalf("expected ExcludeSelf default true on changeset.commented, got %+v", com.Filter)
+	}
+	if len(rev.Filter.Verdicts) != 1 || rev.Filter.Verdicts[0] != "changes_requested" {
+		t.Fatalf("unexpected verdicts: %+v", rev.Filter.Verdicts)
+	}
+	if len(rev.Filter.Severities) != 2 {
+		t.Fatalf("unexpected severities: %+v", rev.Filter.Severities)
+	}
+	if len(com.Filter.Mentioned) != 1 || com.Filter.Mentioned[0] != "neon-fixer" {
+		t.Fatalf("unexpected mentioned: %+v", com.Filter.Mentioned)
+	}
+
+	// Explicit exclude_self: false must be respected.
+	wfAllowSelfYAML := []byte(`
+version: 2
+name: Self Watcher
+on:
+  changeset.reviewed:
+    filter:
+      verdicts: [approved]
+      exclude_self: false
+runs_on:
+  self_hosted: [runner-1]
+agent:
+  harness: codex
+  model: gpt-5.4
+  prompt: Observe approval
+`)
+	wfAllowSelf, err := CompileWorkflowFile("acme", "/acme/app", "/acme/app/.gitslice/workflows/self-watcher.yaml", "self-watcher", wfAllowSelfYAML, nil, nil)
+	if err != nil {
+		t.Fatalf("CompileWorkflowFile(allowSelf) error: %v", err)
+	}
+	revAllow := findTrigger(wfAllowSelf, "changeset.reviewed")
+	if revAllow == nil || revAllow.Filter == nil || revAllow.Filter.ExcludeSelf == nil || *revAllow.Filter.ExcludeSelf {
+		t.Fatalf("expected explicit exclude_self: false to persist, got %+v", revAllow)
+	}
+
+	// Invalid verdict or severity must be rejected.
+	badVerdictYAML := []byte(`
+version: 2
+name: Bad Verdict
+on:
+  changeset.reviewed:
+    filter:
+      verdicts: [lgtm]
+runs_on:
+  self_hosted: [runner-1]
+agent:
+  harness: codex
+  prompt: bad
+`)
+	if _, err := CompileWorkflowFile("acme", "/acme/app", "/acme/app/.gitslice/workflows/bad.yaml", "bad", badVerdictYAML, nil, nil); err == nil {
+		t.Fatal("expected invalid verdict to fail compilation")
+	}
+
+	badSeverityYAML := []byte(`
+version: 2
+name: Bad Severity
+on:
+  changeset.commented:
+    filter:
+      severities: [blocker]
+runs_on:
+  self_hosted: [runner-1]
+agent:
+  harness: codex
+  prompt: bad
+`)
+	if _, err := CompileWorkflowFile("acme", "/acme/app", "/acme/app/.gitslice/workflows/bad2.yaml", "bad2", badSeverityYAML, nil, nil); err == nil {
+		t.Fatal("expected invalid severity to fail compilation")
+	}
+}

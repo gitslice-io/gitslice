@@ -35,8 +35,16 @@ type OwnersFile struct {
 	RequireHumanReviewForAgents bool `protobuf:"varint,4,opt,name=require_human_review_for_agents,json=requireHumanReviewForAgents,proto3" json:"require_human_review_for_agents,omitempty"`
 	// When true, edits to agent harness guides (AGENTS.md, CLAUDE.md), skill directories (.claude/**, .agents/**, .codex/**, .agent/**, .gemini/**, .opencode/**, .pi/**), and .gitslice/config.yaml + .gitslice/automations/** require at least one human owner approval (never agent self-approval).
 	ProtectAgentHarness bool `protobuf:"varint,5,opt,name=protect_agent_harness,json=protectAgentHarness,proto3" json:"protect_agent_harness,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Folder-wide agent approval policy (distinct non-author agent approvals, optionally constrained by model family).
+	AgentApproval *AgentApprovalPolicy `protobuf:"bytes,6,opt,name=agent_approval,json=agentApproval,proto3" json:"agent_approval,omitempty"`
+	// Concise shorthand for agent_approval: { require: N, model_policy: any }.
+	RequireAgentApprovals int32 `protobuf:"varint,7,opt,name=require_agent_approvals,json=requireAgentApprovals,proto3" json:"require_agent_approvals,omitempty"`
+	// When true, open P0/P1 review threads block changeset submission.
+	RequireResolvedP0P1 bool `protobuf:"varint,8,opt,name=require_resolved_p0_p1,json=requireResolvedP0P1,proto3" json:"require_resolved_p0_p1,omitempty"`
+	// When true, any active changes_requested formal review on the current patchset blocks submission.
+	BlockOnChangesRequested bool `protobuf:"varint,9,opt,name=block_on_changes_requested,json=blockOnChangesRequested,proto3" json:"block_on_changes_requested,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *OwnersFile) Reset() {
@@ -104,6 +112,108 @@ func (x *OwnersFile) GetProtectAgentHarness() bool {
 	return false
 }
 
+func (x *OwnersFile) GetAgentApproval() *AgentApprovalPolicy {
+	if x != nil {
+		return x.AgentApproval
+	}
+	return nil
+}
+
+func (x *OwnersFile) GetRequireAgentApprovals() int32 {
+	if x != nil {
+		return x.RequireAgentApprovals
+	}
+	return 0
+}
+
+func (x *OwnersFile) GetRequireResolvedP0P1() bool {
+	if x != nil {
+		return x.RequireResolvedP0P1
+	}
+	return false
+}
+
+func (x *OwnersFile) GetBlockOnChangesRequested() bool {
+	if x != nil {
+		return x.BlockOnChangesRequested
+	}
+	return false
+}
+
+// AgentApprovalPolicy requires distinct non-author agent approvals, optionally
+// constrained by canonical model family (e.g., openai, anthropic, google).
+type AgentApprovalPolicy struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Minimum number of distinct non-author agent approvals required before submit (must be >= 0).
+	Require int32 `protobuf:"varint,1,opt,name=require,proto3" json:"require,omitempty"`
+	// Model-family matching rule relative to the changeset author(s): "any", "same_family", "different_family", or "specific_family".
+	ModelPolicy string `protobuf:"bytes,2,opt,name=model_policy,json=modelPolicy,proto3" json:"model_policy,omitempty"`
+	// Canonical model families allowed or required (for example, "openai", "anthropic", "google"). Required when model_policy is "specific_family".
+	ModelFamilies []string `protobuf:"bytes,3,rep,name=model_families,json=modelFamilies,proto3" json:"model_families,omitempty"`
+	// When true, only approvals with server-attested model identity (workflow-minted key or admin-enrolled agent default_model) count.
+	RequireTrustedAttestation bool `protobuf:"varint,4,opt,name=require_trusted_attestation,json=requireTrustedAttestation,proto3" json:"require_trusted_attestation,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
+}
+
+func (x *AgentApprovalPolicy) Reset() {
+	*x = AgentApprovalPolicy{}
+	mi := &file_proto_config_v1_owners_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentApprovalPolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentApprovalPolicy) ProtoMessage() {}
+
+func (x *AgentApprovalPolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_config_v1_owners_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentApprovalPolicy.ProtoReflect.Descriptor instead.
+func (*AgentApprovalPolicy) Descriptor() ([]byte, []int) {
+	return file_proto_config_v1_owners_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *AgentApprovalPolicy) GetRequire() int32 {
+	if x != nil {
+		return x.Require
+	}
+	return 0
+}
+
+func (x *AgentApprovalPolicy) GetModelPolicy() string {
+	if x != nil {
+		return x.ModelPolicy
+	}
+	return ""
+}
+
+func (x *AgentApprovalPolicy) GetModelFamilies() []string {
+	if x != nil {
+		return x.ModelFamilies
+	}
+	return nil
+}
+
+func (x *AgentApprovalPolicy) GetRequireTrustedAttestation() bool {
+	if x != nil {
+		return x.RequireTrustedAttestation
+	}
+	return false
+}
+
 // OwnerRule defines review ownership and approval thresholds for matching paths.
 type OwnerRule struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -117,13 +227,21 @@ type OwnerRule struct {
 	RequireHuman int32 `protobuf:"varint,4,opt,name=require_human,json=requireHuman,proto3" json:"require_human,omitempty"`
 	// When true, agent-authored changesets matching this rule require at least one human approval from the rule's owners.
 	RequireHumanReviewForAgents bool `protobuf:"varint,5,opt,name=require_human_review_for_agents,json=requireHumanReviewForAgents,proto3" json:"require_human_review_for_agents,omitempty"`
-	unknownFields               protoimpl.UnknownFields
-	sizeCache                   protoimpl.SizeCache
+	// Optional per-path agent approval policy (distinct non-author agent approvals).
+	AgentApproval *AgentApprovalPolicy `protobuf:"bytes,6,opt,name=agent_approval,json=agentApproval,proto3" json:"agent_approval,omitempty"`
+	// Concise shorthand for agent_approval: { require: N, model_policy: any }.
+	RequireAgentApprovals int32 `protobuf:"varint,7,opt,name=require_agent_approvals,json=requireAgentApprovals,proto3" json:"require_agent_approvals,omitempty"`
+	// When true, open P0/P1 review threads block submission of changesets matching this rule.
+	RequireResolvedP0P1 bool `protobuf:"varint,8,opt,name=require_resolved_p0_p1,json=requireResolvedP0P1,proto3" json:"require_resolved_p0_p1,omitempty"`
+	// When true, any active changes_requested formal review blocks submission of changesets matching this rule.
+	BlockOnChangesRequested bool `protobuf:"varint,9,opt,name=block_on_changes_requested,json=blockOnChangesRequested,proto3" json:"block_on_changes_requested,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *OwnerRule) Reset() {
 	*x = OwnerRule{}
-	mi := &file_proto_config_v1_owners_proto_msgTypes[1]
+	mi := &file_proto_config_v1_owners_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -135,7 +253,7 @@ func (x *OwnerRule) String() string {
 func (*OwnerRule) ProtoMessage() {}
 
 func (x *OwnerRule) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_config_v1_owners_proto_msgTypes[1]
+	mi := &file_proto_config_v1_owners_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -148,7 +266,7 @@ func (x *OwnerRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OwnerRule.ProtoReflect.Descriptor instead.
 func (*OwnerRule) Descriptor() ([]byte, []int) {
-	return file_proto_config_v1_owners_proto_rawDescGZIP(), []int{1}
+	return file_proto_config_v1_owners_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *OwnerRule) GetPaths() []string {
@@ -186,24 +304,65 @@ func (x *OwnerRule) GetRequireHumanReviewForAgents() bool {
 	return false
 }
 
+func (x *OwnerRule) GetAgentApproval() *AgentApprovalPolicy {
+	if x != nil {
+		return x.AgentApproval
+	}
+	return nil
+}
+
+func (x *OwnerRule) GetRequireAgentApprovals() int32 {
+	if x != nil {
+		return x.RequireAgentApprovals
+	}
+	return 0
+}
+
+func (x *OwnerRule) GetRequireResolvedP0P1() bool {
+	if x != nil {
+		return x.RequireResolvedP0P1
+	}
+	return false
+}
+
+func (x *OwnerRule) GetBlockOnChangesRequested() bool {
+	if x != nil {
+		return x.BlockOnChangesRequested
+	}
+	return false
+}
+
 var File_proto_config_v1_owners_proto protoreflect.FileDescriptor
 
 const file_proto_config_v1_owners_proto_rawDesc = "" +
 	"\n" +
-	"\x1cproto/config/v1/owners.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\x96\x02\n" +
+	"\x1cproto/config/v1/owners.proto\x12\x12gitslice.config.v1\x1a!proto/config/v1/doc_options.proto\"\xb3\x04\n" +
 	"\n" +
 	"OwnersFile\x12#\n" +
 	"\aversion\x18\x01 \x01(\x05B\t\xca\xf3\x18\x05\x18\x01*\x011R\aversion\x12\x18\n" +
 	"\x03dir\x18\x02 \x01(\tB\x06\xca\xf3\x18\x020\x01R\x03dir\x125\n" +
 	"\x06owners\x18\x03 \x03(\v2\x1d.gitslice.config.v1.OwnerRuleR\x06owners\x12Q\n" +
 	"\x1frequire_human_review_for_agents\x18\x04 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x1brequireHumanReviewForAgents\x12?\n" +
-	"\x15protect_agent_harness\x18\x05 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x13protectAgentHarness\"\xed\x01\n" +
+	"\x15protect_agent_harness\x18\x05 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x13protectAgentHarness\x12N\n" +
+	"\x0eagent_approval\x18\x06 \x01(\v2'.gitslice.config.v1.AgentApprovalPolicyR\ragentApproval\x12?\n" +
+	"\x17require_agent_approvals\x18\a \x01(\x05B\a\xca\xf3\x18\x03\"\x010R\x15requireAgentApprovals\x12@\n" +
+	"\x16require_resolved_p0_p1\x18\b \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x13requireResolvedP0P1\x12H\n" +
+	"\x1ablock_on_changes_requested\x18\t \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x17blockOnChangesRequested\"\x8f\x02\n" +
+	"\x13AgentApprovalPolicy\x12!\n" +
+	"\arequire\x18\x01 \x01(\x05B\a\xca\xf3\x18\x03\"\x010R\arequire\x12a\n" +
+	"\fmodel_policy\x18\x02 \x01(\tB>\xca\xf3\x18:\"\x03any*\x03any*\vsame_family*\x10different_family*\x0fspecific_familyR\vmodelPolicy\x12%\n" +
+	"\x0emodel_families\x18\x03 \x03(\tR\rmodelFamilies\x12K\n" +
+	"\x1brequire_trusted_attestation\x18\x04 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x19requireTrustedAttestation\"\x8a\x04\n" +
 	"\tOwnerRule\x12\x1c\n" +
 	"\x05paths\x18\x01 \x03(\tB\x06\xca\xf3\x18\x02\x18\x01R\x05paths\x12\x1e\n" +
 	"\x06owners\x18\x02 \x03(\tB\x06\xca\xf3\x18\x02\x18\x01R\x06owners\x12!\n" +
 	"\arequire\x18\x03 \x01(\x05B\a\xca\xf3\x18\x03\"\x011R\arequire\x12,\n" +
 	"\rrequire_human\x18\x04 \x01(\x05B\a\xca\xf3\x18\x03\"\x010R\frequireHuman\x12Q\n" +
-	"\x1frequire_human_review_for_agents\x18\x05 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x1brequireHumanReviewForAgentsB/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
+	"\x1frequire_human_review_for_agents\x18\x05 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x1brequireHumanReviewForAgents\x12N\n" +
+	"\x0eagent_approval\x18\x06 \x01(\v2'.gitslice.config.v1.AgentApprovalPolicyR\ragentApproval\x12?\n" +
+	"\x17require_agent_approvals\x18\a \x01(\x05B\a\xca\xf3\x18\x03\"\x010R\x15requireAgentApprovals\x12@\n" +
+	"\x16require_resolved_p0_p1\x18\b \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x13requireResolvedP0P1\x12H\n" +
+	"\x1ablock_on_changes_requested\x18\t \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x17blockOnChangesRequestedB/Z-gitslice.io/gitslice/proto/config/v1;configv1b\x06proto3"
 
 var (
 	file_proto_config_v1_owners_proto_rawDescOnce sync.Once
@@ -217,18 +376,21 @@ func file_proto_config_v1_owners_proto_rawDescGZIP() []byte {
 	return file_proto_config_v1_owners_proto_rawDescData
 }
 
-var file_proto_config_v1_owners_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_proto_config_v1_owners_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_proto_config_v1_owners_proto_goTypes = []any{
-	(*OwnersFile)(nil), // 0: gitslice.config.v1.OwnersFile
-	(*OwnerRule)(nil),  // 1: gitslice.config.v1.OwnerRule
+	(*OwnersFile)(nil),          // 0: gitslice.config.v1.OwnersFile
+	(*AgentApprovalPolicy)(nil), // 1: gitslice.config.v1.AgentApprovalPolicy
+	(*OwnerRule)(nil),           // 2: gitslice.config.v1.OwnerRule
 }
 var file_proto_config_v1_owners_proto_depIdxs = []int32{
-	1, // 0: gitslice.config.v1.OwnersFile.owners:type_name -> gitslice.config.v1.OwnerRule
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	2, // 0: gitslice.config.v1.OwnersFile.owners:type_name -> gitslice.config.v1.OwnerRule
+	1, // 1: gitslice.config.v1.OwnersFile.agent_approval:type_name -> gitslice.config.v1.AgentApprovalPolicy
+	1, // 2: gitslice.config.v1.OwnerRule.agent_approval:type_name -> gitslice.config.v1.AgentApprovalPolicy
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_proto_config_v1_owners_proto_init() }
@@ -243,7 +405,7 @@ func file_proto_config_v1_owners_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_config_v1_owners_proto_rawDesc), len(file_proto_config_v1_owners_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

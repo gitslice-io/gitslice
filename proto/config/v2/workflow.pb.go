@@ -939,6 +939,12 @@ type TriggerSet struct {
 	IssueCommented     *EventTrigger          `protobuf:"bytes,17,opt,name=issue_commented,json=issueCommented,proto3" json:"issue_commented,omitempty"`
 	CheckCompleted     *CompletionTrigger     `protobuf:"bytes,18,opt,name=check_completed,json=checkCompleted,proto3" json:"check_completed,omitempty"`
 	WorkflowCompleted  *CompletionTrigger     `protobuf:"bytes,19,opt,name=workflow_completed,json=workflowCompleted,proto3" json:"workflow_completed,omitempty"`
+	// Fires when a formal review verdict (approved, changes_requested, or commented) is submitted on a changeset.
+	ChangesetReviewed *EventTrigger `protobuf:"bytes,20,opt,name=changeset_reviewed,json=changesetReviewed,proto3" json:"changeset_reviewed,omitempty"`
+	// Fires when an inline or general review comment thread is created or replied to on a changeset.
+	ChangesetCommented *EventTrigger `protobuf:"bytes,21,opt,name=changeset_commented,json=changesetCommented,proto3" json:"changeset_commented,omitempty"`
+	// Fires when an autonomous review loop escalates or converges for human attention.
+	ChangesetEscalated *EventTrigger `protobuf:"bytes,22,opt,name=changeset_escalated,json=changesetEscalated,proto3" json:"changeset_escalated,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1102,6 +1108,27 @@ func (x *TriggerSet) GetCheckCompleted() *CompletionTrigger {
 func (x *TriggerSet) GetWorkflowCompleted() *CompletionTrigger {
 	if x != nil {
 		return x.WorkflowCompleted
+	}
+	return nil
+}
+
+func (x *TriggerSet) GetChangesetReviewed() *EventTrigger {
+	if x != nil {
+		return x.ChangesetReviewed
+	}
+	return nil
+}
+
+func (x *TriggerSet) GetChangesetCommented() *EventTrigger {
+	if x != nil {
+		return x.ChangesetCommented
+	}
+	return nil
+}
+
+func (x *TriggerSet) GetChangesetEscalated() *EventTrigger {
+	if x != nil {
+		return x.ChangesetEscalated
 	}
 	return nil
 }
@@ -1627,10 +1654,18 @@ func (x *CompletionTrigger) GetFilter() *EventFilter {
 }
 
 type EventFilter struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Labels        []string               `protobuf:"bytes,1,rep,name=labels,proto3" json:"labels,omitempty"`
-	Slices        []string               `protobuf:"bytes,2,rep,name=slices,proto3" json:"slices,omitempty"`
-	ActorRoles    []string               `protobuf:"bytes,3,rep,name=actor_roles,json=actorRoles,proto3" json:"actor_roles,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Labels     []string               `protobuf:"bytes,1,rep,name=labels,proto3" json:"labels,omitempty"`
+	Slices     []string               `protobuf:"bytes,2,rep,name=slices,proto3" json:"slices,omitempty"`
+	ActorRoles []string               `protobuf:"bytes,3,rep,name=actor_roles,json=actorRoles,proto3" json:"actor_roles,omitempty"`
+	// Match only formal review events with one of these verdicts ("approved", "changes_requested", or "commented").
+	Verdicts []string `protobuf:"bytes,4,rep,name=verdicts,proto3" json:"verdicts,omitempty"`
+	// Match only review comment events tagged with one of these severities ("p0", "p1", "p2", "p3", or "nit").
+	Severities []string `protobuf:"bytes,5,rep,name=severities,proto3" json:"severities,omitempty"`
+	// Match only review/comment events that @mention one of these usernames or agent handles.
+	Mentioned []string `protobuf:"bytes,6,rep,name=mentioned,proto3" json:"mentioned,omitempty"`
+	// When true (default for review/comment triggers), ignore events authored by this workflow's own agent identity to prevent self-trigger loops.
+	ExcludeSelf   *bool `protobuf:"varint,7,opt,name=exclude_self,json=excludeSelf,proto3,oneof" json:"exclude_self,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1684,6 +1719,34 @@ func (x *EventFilter) GetActorRoles() []string {
 		return x.ActorRoles
 	}
 	return nil
+}
+
+func (x *EventFilter) GetVerdicts() []string {
+	if x != nil {
+		return x.Verdicts
+	}
+	return nil
+}
+
+func (x *EventFilter) GetSeverities() []string {
+	if x != nil {
+		return x.Severities
+	}
+	return nil
+}
+
+func (x *EventFilter) GetMentioned() []string {
+	if x != nil {
+		return x.Mentioned
+	}
+	return nil
+}
+
+func (x *EventFilter) GetExcludeSelf() bool {
+	if x != nil && x.ExcludeSelf != nil {
+		return *x.ExcludeSelf
+	}
+	return false
 }
 
 // CheckDeclaration declares one check verdict owned by a workflow.
@@ -3226,8 +3289,7 @@ const file_proto_config_v2_workflow_proto_rawDesc = "" +
 	"\x04arch\x18\x04 \x01(\tR\x04arch\"V\n" +
 	"\x10SelfHostedTarget\x12\x18\n" +
 	"\atargets\x18\x01 \x03(\tR\atargets\x12(\n" +
-	"\thost_exec\x18\x02 \x01(\bB\v\xd2\xf3\x18\a\"\x05falseR\bhostExec\"\xfc\n" +
-	"\n" +
+	"\thost_exec\x18\x02 \x01(\bB\v\xd2\xf3\x18\a\"\x05falseR\bhostExec\"\xf3\f\n" +
 	"\n" +
 	"TriggerSet\x12B\n" +
 	"\tchangeset\x18\x01 \x01(\v2$.gitslice.config.v2.ChangesetTriggerR\tchangeset\x12Q\n" +
@@ -3250,7 +3312,10 @@ const file_proto_config_v2_workflow_proto_rawDesc = "" +
 	"\fissue_closed\x18\x10 \x01(\v2 .gitslice.config.v2.EventTriggerR\vissueClosed\x12I\n" +
 	"\x0fissue_commented\x18\x11 \x01(\v2 .gitslice.config.v2.EventTriggerR\x0eissueCommented\x12N\n" +
 	"\x0fcheck_completed\x18\x12 \x01(\v2%.gitslice.config.v2.CompletionTriggerR\x0echeckCompleted\x12T\n" +
-	"\x12workflow_completed\x18\x13 \x01(\v2%.gitslice.config.v2.CompletionTriggerR\x11workflowCompleted\"{\n" +
+	"\x12workflow_completed\x18\x13 \x01(\v2%.gitslice.config.v2.CompletionTriggerR\x11workflowCompleted\x12O\n" +
+	"\x12changeset_reviewed\x18\x14 \x01(\v2 .gitslice.config.v2.EventTriggerR\x11changesetReviewed\x12Q\n" +
+	"\x13changeset_commented\x18\x15 \x01(\v2 .gitslice.config.v2.EventTriggerR\x12changesetCommented\x12Q\n" +
+	"\x13changeset_escalated\x18\x16 \x01(\v2 .gitslice.config.v2.EventTriggerR\x12changesetEscalated\"{\n" +
 	"\x10ChangesetTrigger\x12\x14\n" +
 	"\x05paths\x18\x01 \x03(\tR\x05paths\x12\x18\n" +
 	"\achanges\x18\x02 \x03(\tR\achanges\x127\n" +
@@ -3290,12 +3355,20 @@ const file_proto_config_v2_workflow_proto_rawDesc = "" +
 	"\tworkflows\x18\x01 \x03(\tR\tworkflows\x12\x16\n" +
 	"\x06checks\x18\x02 \x03(\tR\x06checks\x12T\n" +
 	"\vconclusions\x18\x03 \x03(\tB2\xd2\xf3\x18.*\asuccess*\afailure*\x05error*\bcanceled*\ttimed_outR\vconclusions\x127\n" +
-	"\x06filter\x18\x04 \x01(\v2\x1f.gitslice.config.v2.EventFilterR\x06filter\"\x88\x01\n" +
+	"\x06filter\x18\x04 \x01(\v2\x1f.gitslice.config.v2.EventFilterR\x06filter\"\xf0\x02\n" +
 	"\vEventFilter\x12\x16\n" +
 	"\x06labels\x18\x01 \x03(\tR\x06labels\x12\x16\n" +
 	"\x06slices\x18\x02 \x03(\tR\x06slices\x12I\n" +
 	"\vactor_roles\x18\x03 \x03(\tB(\xd2\xf3\x18$*\x05admin*\x06writer*\vcontributor*\x06readerR\n" +
-	"actorRoles\"\x82\x03\n" +
+	"actorRoles\x12H\n" +
+	"\bverdicts\x18\x04 \x03(\tB,\xd2\xf3\x18(*\bapproved*\x11changes_requested*\tcommentedR\bverdicts\x129\n" +
+	"\n" +
+	"severities\x18\x05 \x03(\tB\x19\xd2\xf3\x18\x15*\x02p0*\x02p1*\x02p2*\x02p3*\x03nitR\n" +
+	"severities\x12\x1c\n" +
+	"\tmentioned\x18\x06 \x03(\tR\tmentioned\x122\n" +
+	"\fexclude_self\x18\a \x01(\bB\n" +
+	"\xd2\xf3\x18\x06\"\x04trueH\x00R\vexcludeSelf\x88\x01\x01B\x0f\n" +
+	"\r_exclude_self\"\x82\x03\n" +
 	"\x10CheckDeclaration\x12!\n" +
 	"\fdisplay_name\x18\x01 \x01(\tR\vdisplayName\x12&\n" +
 	"\brequired\x18\x02 \x01(\bB\n" +
@@ -3555,34 +3628,37 @@ var file_proto_config_v2_workflow_proto_depIdxs = []int32{
 	14, // 39: gitslice.config.v2.TriggerSet.issue_commented:type_name -> gitslice.config.v2.EventTrigger
 	15, // 40: gitslice.config.v2.TriggerSet.check_completed:type_name -> gitslice.config.v2.CompletionTrigger
 	15, // 41: gitslice.config.v2.TriggerSet.workflow_completed:type_name -> gitslice.config.v2.CompletionTrigger
-	16, // 42: gitslice.config.v2.ChangesetTrigger.filter:type_name -> gitslice.config.v2.EventFilter
-	16, // 43: gitslice.config.v2.MirroredTrigger.filter:type_name -> gitslice.config.v2.EventFilter
-	16, // 44: gitslice.config.v2.PushTrigger.filter:type_name -> gitslice.config.v2.EventFilter
-	16, // 45: gitslice.config.v2.EventTrigger.filter:type_name -> gitslice.config.v2.EventFilter
-	16, // 46: gitslice.config.v2.CompletionTrigger.filter:type_name -> gitslice.config.v2.EventFilter
-	23, // 47: gitslice.config.v2.ExecutionBody.bash:type_name -> gitslice.config.v2.BashSpec
-	28, // 48: gitslice.config.v2.ExecutionBody.worker:type_name -> gitslice.config.v2.WorkerSpec
-	29, // 49: gitslice.config.v2.ExecutionBody.http:type_name -> gitslice.config.v2.HttpSpec
-	30, // 50: gitslice.config.v2.ExecutionBody.agent:type_name -> gitslice.config.v2.AgentSpec
-	31, // 51: gitslice.config.v2.ExecutionBody.uses:type_name -> gitslice.config.v2.UsesSpec
-	24, // 52: gitslice.config.v2.BashSpec.container:type_name -> gitslice.config.v2.ContainerSpec
-	38, // 53: gitslice.config.v2.BashSpec.env:type_name -> gitslice.config.v2.BashSpec.EnvEntry
-	27, // 54: gitslice.config.v2.BashSpec.caches:type_name -> gitslice.config.v2.CacheSpec
-	25, // 55: gitslice.config.v2.ContainerSpec.build:type_name -> gitslice.config.v2.BuildSpec
-	39, // 56: gitslice.config.v2.ServiceSpec.env:type_name -> gitslice.config.v2.ServiceSpec.EnvEntry
-	40, // 57: gitslice.config.v2.HttpSpec.headers:type_name -> gitslice.config.v2.HttpSpec.HeadersEntry
-	41, // 58: gitslice.config.v2.AgentSpec.env:type_name -> gitslice.config.v2.AgentSpec.EnvEntry
-	42, // 59: gitslice.config.v2.UsesSpec.with:type_name -> gitslice.config.v2.UsesSpec.WithEntry
-	19, // 60: gitslice.config.v2.StepSpec.retry:type_name -> gitslice.config.v2.RetryConfig
-	4,  // 61: gitslice.config.v2.StepSpec.runs_on:type_name -> gitslice.config.v2.RunsOnSpec
-	22, // 62: gitslice.config.v2.StepSpec.execution:type_name -> gitslice.config.v2.ExecutionBody
-	20, // 63: gitslice.config.v2.WorkflowFile.InputsEntry.value:type_name -> gitslice.config.v2.InputSpec
-	17, // 64: gitslice.config.v2.WorkflowFile.ChecksEntry.value:type_name -> gitslice.config.v2.CheckDeclaration
-	65, // [65:65] is the sub-list for method output_type
-	65, // [65:65] is the sub-list for method input_type
-	65, // [65:65] is the sub-list for extension type_name
-	65, // [65:65] is the sub-list for extension extendee
-	0,  // [0:65] is the sub-list for field type_name
+	14, // 42: gitslice.config.v2.TriggerSet.changeset_reviewed:type_name -> gitslice.config.v2.EventTrigger
+	14, // 43: gitslice.config.v2.TriggerSet.changeset_commented:type_name -> gitslice.config.v2.EventTrigger
+	14, // 44: gitslice.config.v2.TriggerSet.changeset_escalated:type_name -> gitslice.config.v2.EventTrigger
+	16, // 45: gitslice.config.v2.ChangesetTrigger.filter:type_name -> gitslice.config.v2.EventFilter
+	16, // 46: gitslice.config.v2.MirroredTrigger.filter:type_name -> gitslice.config.v2.EventFilter
+	16, // 47: gitslice.config.v2.PushTrigger.filter:type_name -> gitslice.config.v2.EventFilter
+	16, // 48: gitslice.config.v2.EventTrigger.filter:type_name -> gitslice.config.v2.EventFilter
+	16, // 49: gitslice.config.v2.CompletionTrigger.filter:type_name -> gitslice.config.v2.EventFilter
+	23, // 50: gitslice.config.v2.ExecutionBody.bash:type_name -> gitslice.config.v2.BashSpec
+	28, // 51: gitslice.config.v2.ExecutionBody.worker:type_name -> gitslice.config.v2.WorkerSpec
+	29, // 52: gitslice.config.v2.ExecutionBody.http:type_name -> gitslice.config.v2.HttpSpec
+	30, // 53: gitslice.config.v2.ExecutionBody.agent:type_name -> gitslice.config.v2.AgentSpec
+	31, // 54: gitslice.config.v2.ExecutionBody.uses:type_name -> gitslice.config.v2.UsesSpec
+	24, // 55: gitslice.config.v2.BashSpec.container:type_name -> gitslice.config.v2.ContainerSpec
+	38, // 56: gitslice.config.v2.BashSpec.env:type_name -> gitslice.config.v2.BashSpec.EnvEntry
+	27, // 57: gitslice.config.v2.BashSpec.caches:type_name -> gitslice.config.v2.CacheSpec
+	25, // 58: gitslice.config.v2.ContainerSpec.build:type_name -> gitslice.config.v2.BuildSpec
+	39, // 59: gitslice.config.v2.ServiceSpec.env:type_name -> gitslice.config.v2.ServiceSpec.EnvEntry
+	40, // 60: gitslice.config.v2.HttpSpec.headers:type_name -> gitslice.config.v2.HttpSpec.HeadersEntry
+	41, // 61: gitslice.config.v2.AgentSpec.env:type_name -> gitslice.config.v2.AgentSpec.EnvEntry
+	42, // 62: gitslice.config.v2.UsesSpec.with:type_name -> gitslice.config.v2.UsesSpec.WithEntry
+	19, // 63: gitslice.config.v2.StepSpec.retry:type_name -> gitslice.config.v2.RetryConfig
+	4,  // 64: gitslice.config.v2.StepSpec.runs_on:type_name -> gitslice.config.v2.RunsOnSpec
+	22, // 65: gitslice.config.v2.StepSpec.execution:type_name -> gitslice.config.v2.ExecutionBody
+	20, // 66: gitslice.config.v2.WorkflowFile.InputsEntry.value:type_name -> gitslice.config.v2.InputSpec
+	17, // 67: gitslice.config.v2.WorkflowFile.ChecksEntry.value:type_name -> gitslice.config.v2.CheckDeclaration
+	68, // [68:68] is the sub-list for method output_type
+	68, // [68:68] is the sub-list for method input_type
+	68, // [68:68] is the sub-list for extension type_name
+	68, // [68:68] is the sub-list for extension extendee
+	0,  // [0:68] is the sub-list for field type_name
 }
 
 func init() { file_proto_config_v2_workflow_proto_init() }
@@ -3592,6 +3668,7 @@ func file_proto_config_v2_workflow_proto_init() {
 	}
 	file_proto_config_v2_doc_options_proto_init()
 	file_proto_config_v2_workflow_proto_msgTypes[3].OneofWrappers = []any{}
+	file_proto_config_v2_workflow_proto_msgTypes[16].OneofWrappers = []any{}
 	file_proto_config_v2_workflow_proto_msgTypes[22].OneofWrappers = []any{
 		(*ExecutionBody_Bash)(nil),
 		(*ExecutionBody_Worker)(nil),

@@ -18,6 +18,7 @@ func ClassifyTrigger(event string) (TriggerClass, bool) {
 	case "push", "changeset.submitted", "tag.created":
 		return TriggerClassPostSubmit, true
 	case "changeset.approved", "changeset.abandoned",
+		"changeset.reviewed", "changeset.commented", "changeset.escalated",
 		"issue.opened", "issue.updated", "issue.labeled", "issue.closed", "issue.commented",
 		"check.completed", "workflow.completed":
 		return TriggerClassObservational, true
@@ -181,25 +182,65 @@ func IntersectEventFilters(shared, specific *EventFilter) *EventFilter {
 	if shared == nil && specific == nil {
 		return nil
 	}
+	cloneFilter := func(f *EventFilter) *EventFilter {
+		cp := &EventFilter{
+			Labels:     cloneStrings(f.Labels),
+			Slices:     cloneStrings(f.Slices),
+			ActorRoles: cloneStrings(f.ActorRoles),
+			Verdicts:   cloneStrings(f.Verdicts),
+			Severities: cloneStrings(f.Severities),
+			Mentioned:  cloneStrings(f.Mentioned),
+		}
+		if f.ExcludeSelf != nil {
+			v := *f.ExcludeSelf
+			cp.ExcludeSelf = &v
+		}
+		return cp
+	}
 	if shared == nil {
-		cp := *specific
-		cp.Labels = cloneStrings(specific.Labels)
-		cp.Slices = cloneStrings(specific.Slices)
-		cp.ActorRoles = cloneStrings(specific.ActorRoles)
-		return &cp
+		return cloneFilter(specific)
 	}
 	if specific == nil {
-		cp := *shared
-		cp.Labels = cloneStrings(shared.Labels)
-		cp.Slices = cloneStrings(shared.Slices)
-		cp.ActorRoles = cloneStrings(shared.ActorRoles)
-		return &cp
+		return cloneFilter(shared)
 	}
-	return &EventFilter{
+	out := &EventFilter{
 		Labels:     IntersectStringLists(shared.Labels, specific.Labels),
 		Slices:     IntersectStringLists(shared.Slices, specific.Slices),
 		ActorRoles: IntersectStringLists(shared.ActorRoles, specific.ActorRoles),
+		Verdicts:   IntersectStringLists(shared.Verdicts, specific.Verdicts),
+		Severities: IntersectStringLists(shared.Severities, specific.Severities),
+		Mentioned:  IntersectStringLists(shared.Mentioned, specific.Mentioned),
 	}
+	if specific.ExcludeSelf != nil {
+		v := *specific.ExcludeSelf
+		out.ExcludeSelf = &v
+	} else if shared.ExcludeSelf != nil {
+		v := *shared.ExcludeSelf
+		out.ExcludeSelf = &v
+	}
+	return out
+}
+
+// ValidateEventFilter checks that verdicts and severities contain only canonical tokens.
+func ValidateEventFilter(f *EventFilter) error {
+	if f == nil {
+		return nil
+	}
+	for _, v := range f.Verdicts {
+		switch v {
+		case "approved", "changes_requested", "commented":
+		default:
+			return fmt.Errorf("filter.verdicts: invalid verdict %q (must be approved, changes_requested, or commented)", v)
+		}
+	}
+	for _, s := range f.Severities {
+		switch s {
+		case "p0", "p1", "p2", "p3", "nit":
+		default:
+			return fmt.Errorf("filter.severities: invalid severity %q (must be p0, p1, p2, p3, or nit)", s)
+		}
+	}
+	return nil
 }
 
 func cloneStrings(in []string) []string {

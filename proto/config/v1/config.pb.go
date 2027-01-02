@@ -176,8 +176,16 @@ type OwnersSection struct {
 	RequireHumanReviewForAgents bool `protobuf:"varint,2,opt,name=require_human_review_for_agents,json=requireHumanReviewForAgents,proto3" json:"require_human_review_for_agents,omitempty"`
 	// When true, edits to agent harness guides, skill directories, and .gitslice/ config files require at least one human owner approval (never agent self-approval).
 	ProtectAgentHarness bool `protobuf:"varint,3,opt,name=protect_agent_harness,json=protectAgentHarness,proto3" json:"protect_agent_harness,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Folder-wide agent approval policy (distinct non-author agent approvals, optionally constrained by model family).
+	AgentApproval *AgentApprovalPolicy `protobuf:"bytes,4,opt,name=agent_approval,json=agentApproval,proto3" json:"agent_approval,omitempty"`
+	// Concise shorthand for agent_approval: { require: N, model_policy: any }.
+	RequireAgentApprovals int32 `protobuf:"varint,5,opt,name=require_agent_approvals,json=requireAgentApprovals,proto3" json:"require_agent_approvals,omitempty"`
+	// When true, open P0/P1 review threads block changeset submission.
+	RequireResolvedP0P1 bool `protobuf:"varint,6,opt,name=require_resolved_p0_p1,json=requireResolvedP0P1,proto3" json:"require_resolved_p0_p1,omitempty"`
+	// When true, any active changes_requested formal review on the current patchset blocks submission.
+	BlockOnChangesRequested bool `protobuf:"varint,7,opt,name=block_on_changes_requested,json=blockOnChangesRequested,proto3" json:"block_on_changes_requested,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *OwnersSection) Reset() {
@@ -227,6 +235,34 @@ func (x *OwnersSection) GetRequireHumanReviewForAgents() bool {
 func (x *OwnersSection) GetProtectAgentHarness() bool {
 	if x != nil {
 		return x.ProtectAgentHarness
+	}
+	return false
+}
+
+func (x *OwnersSection) GetAgentApproval() *AgentApprovalPolicy {
+	if x != nil {
+		return x.AgentApproval
+	}
+	return nil
+}
+
+func (x *OwnersSection) GetRequireAgentApprovals() int32 {
+	if x != nil {
+		return x.RequireAgentApprovals
+	}
+	return 0
+}
+
+func (x *OwnersSection) GetRequireResolvedP0P1() bool {
+	if x != nil {
+		return x.RequireResolvedP0P1
+	}
+	return false
+}
+
+func (x *OwnersSection) GetBlockOnChangesRequested() bool {
+	if x != nil {
+		return x.BlockOnChangesRequested
 	}
 	return false
 }
@@ -563,11 +599,15 @@ const file_proto_config_v1_config_proto_rawDesc = "" +
 	"\x10AutomationsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x124\n" +
 	"\x05value\x18\x02 \x01(\v2\x1e.gitslice.config.v1.AutomationR\x05value:\x028\x01:\xf6\x01\xca\xf3\x18\xf1\x01\n" +
-	"\vconfig.yaml\x12\x06config\x1a\x15.gitslice/config.yaml\"\bconcepts*\x0eConcepts guide2\xa8\x01Unified per-folder config resolved nearest-first along the folder spine (bounded at //<account>). Automations may also be split into .gitslice/automations/*.yaml files.\"\xd8\x01\n" +
+	"\vconfig.yaml\x12\x06config\x1a\x15.gitslice/config.yaml\"\bconcepts*\x0eConcepts guide2\xa8\x01Unified per-folder config resolved nearest-first along the folder spine (bounded at //<account>). Automations may also be split into .gitslice/automations/*.yaml files.\"\xf5\x03\n" +
 	"\rOwnersSection\x123\n" +
 	"\x05rules\x18\x01 \x03(\v2\x1d.gitslice.config.v1.OwnerRuleR\x05rules\x12Q\n" +
 	"\x1frequire_human_review_for_agents\x18\x02 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x1brequireHumanReviewForAgents\x12?\n" +
-	"\x15protect_agent_harness\x18\x03 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x13protectAgentHarness\"\x84\x01\n" +
+	"\x15protect_agent_harness\x18\x03 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x13protectAgentHarness\x12N\n" +
+	"\x0eagent_approval\x18\x04 \x01(\v2'.gitslice.config.v1.AgentApprovalPolicyR\ragentApproval\x12?\n" +
+	"\x17require_agent_approvals\x18\x05 \x01(\x05B\a\xca\xf3\x18\x03\"\x010R\x15requireAgentApprovals\x12@\n" +
+	"\x16require_resolved_p0_p1\x18\x06 \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x13requireResolvedP0P1\x12H\n" +
+	"\x1ablock_on_changes_requested\x18\a \x01(\bB\v\xca\xf3\x18\a\"\x05falseR\x17blockOnChangesRequested\"\x84\x01\n" +
 	"\fMergeSection\x12+\n" +
 	"\x0fmerge_on_submit\x18\x01 \x01(\bH\x00R\rmergeOnSubmit\x88\x01\x01\x123\n" +
 	"\x05rules\x18\x02 \x03(\v2\x1d.gitslice.config.v1.MergeRuleR\x05rulesB\x12\n" +
@@ -602,25 +642,26 @@ func file_proto_config_v1_config_proto_rawDescGZIP() []byte {
 
 var file_proto_config_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_proto_config_v1_config_proto_goTypes = []any{
-	(*ConfigFile)(nil),         // 0: gitslice.config.v1.ConfigFile
-	(*OwnersSection)(nil),      // 1: gitslice.config.v1.OwnersSection
-	(*MergeSection)(nil),       // 2: gitslice.config.v1.MergeSection
-	(*CacheSection)(nil),       // 3: gitslice.config.v1.CacheSection
-	(*AgentSection)(nil),       // 4: gitslice.config.v1.AgentSection
-	(*SchemasSection)(nil),     // 5: gitslice.config.v1.SchemasSection
-	(*FileSchemaRule)(nil),     // 6: gitslice.config.v1.FileSchemaRule
-	nil,                        // 7: gitslice.config.v1.ConfigFile.ServicesEntry
-	nil,                        // 8: gitslice.config.v1.ConfigFile.ChecksEntry
-	nil,                        // 9: gitslice.config.v1.ConfigFile.AutomationsEntry
-	(*HookSpec)(nil),           // 10: gitslice.config.v1.HookSpec
-	(*AutomationDefaults)(nil), // 11: gitslice.config.v1.AutomationDefaults
-	(*OwnerRule)(nil),          // 12: gitslice.config.v1.OwnerRule
-	(*MergeRule)(nil),          // 13: gitslice.config.v1.MergeRule
-	(*CacheMount)(nil),         // 14: gitslice.config.v1.CacheMount
-	(*AgentVerifyCommand)(nil), // 15: gitslice.config.v1.AgentVerifyCommand
-	(*AgentMcpConfig)(nil),     // 16: gitslice.config.v1.AgentMcpConfig
-	(*ServiceSpec)(nil),        // 17: gitslice.config.v1.ServiceSpec
-	(*Automation)(nil),         // 18: gitslice.config.v1.Automation
+	(*ConfigFile)(nil),          // 0: gitslice.config.v1.ConfigFile
+	(*OwnersSection)(nil),       // 1: gitslice.config.v1.OwnersSection
+	(*MergeSection)(nil),        // 2: gitslice.config.v1.MergeSection
+	(*CacheSection)(nil),        // 3: gitslice.config.v1.CacheSection
+	(*AgentSection)(nil),        // 4: gitslice.config.v1.AgentSection
+	(*SchemasSection)(nil),      // 5: gitslice.config.v1.SchemasSection
+	(*FileSchemaRule)(nil),      // 6: gitslice.config.v1.FileSchemaRule
+	nil,                         // 7: gitslice.config.v1.ConfigFile.ServicesEntry
+	nil,                         // 8: gitslice.config.v1.ConfigFile.ChecksEntry
+	nil,                         // 9: gitslice.config.v1.ConfigFile.AutomationsEntry
+	(*HookSpec)(nil),            // 10: gitslice.config.v1.HookSpec
+	(*AutomationDefaults)(nil),  // 11: gitslice.config.v1.AutomationDefaults
+	(*OwnerRule)(nil),           // 12: gitslice.config.v1.OwnerRule
+	(*AgentApprovalPolicy)(nil), // 13: gitslice.config.v1.AgentApprovalPolicy
+	(*MergeRule)(nil),           // 14: gitslice.config.v1.MergeRule
+	(*CacheMount)(nil),          // 15: gitslice.config.v1.CacheMount
+	(*AgentVerifyCommand)(nil),  // 16: gitslice.config.v1.AgentVerifyCommand
+	(*AgentMcpConfig)(nil),      // 17: gitslice.config.v1.AgentMcpConfig
+	(*ServiceSpec)(nil),         // 18: gitslice.config.v1.ServiceSpec
+	(*Automation)(nil),          // 19: gitslice.config.v1.Automation
 }
 var file_proto_config_v1_config_proto_depIdxs = []int32{
 	1,  // 0: gitslice.config.v1.ConfigFile.owners:type_name -> gitslice.config.v1.OwnersSection
@@ -634,19 +675,20 @@ var file_proto_config_v1_config_proto_depIdxs = []int32{
 	8,  // 8: gitslice.config.v1.ConfigFile.checks:type_name -> gitslice.config.v1.ConfigFile.ChecksEntry
 	9,  // 9: gitslice.config.v1.ConfigFile.automations:type_name -> gitslice.config.v1.ConfigFile.AutomationsEntry
 	12, // 10: gitslice.config.v1.OwnersSection.rules:type_name -> gitslice.config.v1.OwnerRule
-	13, // 11: gitslice.config.v1.MergeSection.rules:type_name -> gitslice.config.v1.MergeRule
-	14, // 12: gitslice.config.v1.CacheSection.mounts:type_name -> gitslice.config.v1.CacheMount
-	15, // 13: gitslice.config.v1.AgentSection.verify:type_name -> gitslice.config.v1.AgentVerifyCommand
-	16, // 14: gitslice.config.v1.AgentSection.mcp:type_name -> gitslice.config.v1.AgentMcpConfig
-	6,  // 15: gitslice.config.v1.SchemasSection.rules:type_name -> gitslice.config.v1.FileSchemaRule
-	17, // 16: gitslice.config.v1.ConfigFile.ServicesEntry.value:type_name -> gitslice.config.v1.ServiceSpec
-	18, // 17: gitslice.config.v1.ConfigFile.ChecksEntry.value:type_name -> gitslice.config.v1.Automation
-	18, // 18: gitslice.config.v1.ConfigFile.AutomationsEntry.value:type_name -> gitslice.config.v1.Automation
-	19, // [19:19] is the sub-list for method output_type
-	19, // [19:19] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	13, // 11: gitslice.config.v1.OwnersSection.agent_approval:type_name -> gitslice.config.v1.AgentApprovalPolicy
+	14, // 12: gitslice.config.v1.MergeSection.rules:type_name -> gitslice.config.v1.MergeRule
+	15, // 13: gitslice.config.v1.CacheSection.mounts:type_name -> gitslice.config.v1.CacheMount
+	16, // 14: gitslice.config.v1.AgentSection.verify:type_name -> gitslice.config.v1.AgentVerifyCommand
+	17, // 15: gitslice.config.v1.AgentSection.mcp:type_name -> gitslice.config.v1.AgentMcpConfig
+	6,  // 16: gitslice.config.v1.SchemasSection.rules:type_name -> gitslice.config.v1.FileSchemaRule
+	18, // 17: gitslice.config.v1.ConfigFile.ServicesEntry.value:type_name -> gitslice.config.v1.ServiceSpec
+	19, // 18: gitslice.config.v1.ConfigFile.ChecksEntry.value:type_name -> gitslice.config.v1.Automation
+	19, // 19: gitslice.config.v1.ConfigFile.AutomationsEntry.value:type_name -> gitslice.config.v1.Automation
+	20, // [20:20] is the sub-list for method output_type
+	20, // [20:20] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_proto_config_v1_config_proto_init() }
