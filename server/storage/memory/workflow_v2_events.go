@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"gitslice.io/gitslice/server/storage"
@@ -171,6 +172,25 @@ func (s *WorkflowV2Store) GetInvocation(_ context.Context, invocationID string) 
 		return storage.WorkflowInvocationRecord{}, storage.ErrNotFound
 	}
 	return inv, nil
+}
+
+func (s *WorkflowV2Store) GetInvocationsByIDs(_ context.Context, invocationIDs []string) (map[string]storage.WorkflowInvocationRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]storage.WorkflowInvocationRecord, len(invocationIDs))
+	for _, rawID := range invocationIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, seen := out[id]; seen {
+			continue
+		}
+		if inv, ok := s.invocations[id]; ok {
+			out[id] = inv
+		}
+	}
+	return out, nil
 }
 
 func (s *WorkflowV2Store) UpdateInvocationStatus(_ context.Context, invocationID, status string) error {

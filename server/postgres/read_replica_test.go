@@ -439,6 +439,26 @@ func TestReadReplicaOffloading(t *testing.T) {
 			}
 		})
 
+		// Primary-pinned AuthoringSlicesByIDs executes one lightweight query on primary.
+		primary.reset()
+		replica.reset()
+		primary.setHandler(func(query string, _ []driver.Value) (driver.Rows, bool) {
+			if strings.Contains(query, "select id, authoring_account, authoring_slice") {
+				return &replicaFakeRows{
+					cols: []string{"id", "authoring_account", "authoring_slice"},
+					rows: [][]driver.Value{{"cs_1", "acme", "payment"}},
+				}, true
+			}
+			return &replicaFakeRows{}, true
+		})
+		slicesByID, err := store.AuthoringSlicesByIDs(ctx, []string{"cs_1", "cs_1", "cs_missing"})
+		if err != nil || len(slicesByID) != 1 || slicesByID["cs_1"].GetAccount() != "acme" || slicesByID["cs_1"].GetSlice() != "payment" {
+			t.Fatalf("ChangesetStore.AuthoringSlicesByIDs = (%+v, %v)", slicesByID, err)
+		}
+		if primary.queries.Load() != 1 || replica.queries.Load() != 0 {
+			t.Fatalf("ChangesetStore.AuthoringSlicesByIDs counts: primary=%d replica=%d, want 1/0", primary.queries.Load(), replica.queries.Load())
+		}
+
 		// Primary-pinned Get and write pre-check in AddPatchset stay on primary.
 		primary.reset()
 		replica.reset()

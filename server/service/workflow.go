@@ -599,14 +599,78 @@ func (s *WorkflowService) ListRuns(ctx context.Context, req *corev1.ListRunsRequ
 	}
 
 	ra := s.runAuthorizer()
-	out := &corev1.ListRunsResponse{NextCursor: nextCursor}
-	for _, r := range runs {
-		access, aerr := ra.AuthorizeWorkflowRun(ctx, subjectID, r)
-		if aerr != nil || !access.ViewSummary {
+	authResults := ra.AuthorizeWorkflowRuns(ctx, subjectID, runs)
+	type authorizedRunEntry struct {
+		run    storage.WorkflowRunRecord
+		access svckit.RunAccess
+	}
+	visible := make([]authorizedRunEntry, 0, len(runs))
+	invIDs := make([]string, 0, len(runs))
+	detailRunIDs := make([]string, 0, len(runs))
+	rootDetailRunIDs := make([]string, 0, len(runs))
+	runnerIDs := make([]string, 0, len(runs))
+	for i, r := range runs {
+		res := authResults[i]
+		if res.Err != nil || !res.Access.ViewSummary {
 			continue
 		}
-		pb := s.enrichRunProto(ctx, r, access)
-		out.Runs = append(out.Runs, pb)
+		visible = append(visible, authorizedRunEntry{run: r, access: res.Access})
+		if r.InvocationID != "" {
+			invIDs = append(invIDs, r.InvocationID)
+		}
+		if res.Access.ViewDetails {
+			detailRunIDs = append(detailRunIDs, r.ID)
+			if r.IsRoot {
+				rootDetailRunIDs = append(rootDetailRunIDs, r.ID)
+			}
+			if r.AssignedRunnerID != "" {
+				runnerIDs = append(runnerIDs, r.AssignedRunnerID)
+			}
+		}
+	}
+
+	out := &corev1.ListRunsResponse{NextCursor: nextCursor}
+	if len(visible) == 0 {
+		return out, nil
+	}
+
+	var invByID map[string]storage.WorkflowInvocationRecord
+	if len(invIDs) > 0 {
+		invByID, _ = s.Workflows.GetInvocationsByIDs(ctx, invIDs)
+	}
+	var outputsByRun map[string]map[string]string
+	if len(detailRunIDs) > 0 {
+		outputsByRun, _ = s.Workflows.ListRunOutputsByRunIDs(ctx, detailRunIDs)
+	}
+	var childrenByParent map[string][]storage.WorkflowRunRecord
+	if len(rootDetailRunIDs) > 0 {
+		childrenByParent, _ = s.Workflows.ListChildRunsByParentIDs(ctx, rootDetailRunIDs)
+	}
+	var runnersByID map[string]*corev1.Runner
+	if len(runnerIDs) > 0 && s.Runners != nil {
+		runnersByID, _ = s.Runners.GetRunnersByIDs(ctx, runnerIDs)
+	}
+
+	out.Runs = make([]*corev1.WorkflowRun, 0, len(visible))
+	for _, entry := range visible {
+		var invPtr *storage.WorkflowInvocationRecord
+		if inv, ok := invByID[entry.run.InvocationID]; ok {
+			invCopy := inv
+			invPtr = &invCopy
+		}
+		var outputs map[string]string
+		var children []storage.WorkflowRunRecord
+		var runner *corev1.Runner
+		if entry.access.ViewDetails {
+			outputs = outputsByRun[entry.run.ID]
+			if entry.run.IsRoot {
+				children = childrenByParent[entry.run.ID]
+			}
+			if entry.run.AssignedRunnerID != "" {
+				runner = runnersByID[entry.run.AssignedRunnerID]
+			}
+		}
+		out.Runs = append(out.Runs, s.enrichRunProtoWithData(ctx, entry.run, entry.access, invPtr, outputs, children, runner))
 	}
 	return out, nil
 }
@@ -627,22 +691,38 @@ func (s *WorkflowService) enrichRunProto(ctx context.Context, run storage.Workfl
 	}
 	var outputs map[string]string
 	var children []storage.WorkflowRunRecord
+	var runner *corev1.Runner
 	if access.ViewDetails {
 		outputs, _ = s.Workflows.ListRunOutputs(ctx, run.ID)
 		if run.IsRoot {
 			children, _ = s.Workflows.ListChildRuns(ctx, run.ID)
 		}
+		if run.AssignedRunnerID != "" && s.Runners != nil {
+			if r, err := s.Runners.GetRunner(ctx, run.AssignedRunnerID); err == nil {
+				runner = r
+			}
+		}
 	}
+	return s.enrichRunProtoWithData(ctx, run, access, invPtr, outputs, children, runner)
+}
+
+func (s *WorkflowService) enrichRunProtoWithData(
+	ctx context.Context,
+	run storage.WorkflowRunRecord,
+	access svckit.RunAccess,
+	invPtr *storage.WorkflowInvocationRecord,
+	outputs map[string]string,
+	children []storage.WorkflowRunRecord,
+	runner *corev1.Runner,
+) *corev1.WorkflowRun {
 	pb := workflowRunRecordToProto(run, invPtr, outputs, children)
 	pb.AuthzTier = access.AuthzTier
 	pb.AllowedActions = access.AllowedActions()
 	if !access.ViewDetails {
 		return svckit.RedactWorkflowRunSummary(pb)
 	}
-	if pb.AssignedRunnerId != "" && s.Runners != nil {
-		if runner, err := s.Runners.GetRunner(ctx, pb.AssignedRunnerId); err == nil && runner != nil {
-			pb.AssignedRunnerName = firstNonEmptyString(runner.GetDisplayName(), runner.GetName())
-		}
+	if runner != nil {
+		pb.AssignedRunnerName = firstNonEmptyString(runner.GetDisplayName(), runner.GetName())
 	}
 	if pb.Phase == "queued" && pb.ExecutionTarget == "runner" && pb.QueueReason == "" {
 		pb.QueueReason = s.computeQueuedRunDiagnostic(ctx, run, invPtr)

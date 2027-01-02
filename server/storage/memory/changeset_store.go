@@ -93,6 +93,27 @@ func (s *ChangesetStore) Get(ctx context.Context, changesetID string) (*corev1.C
 	return out, nil
 }
 
+func (s *ChangesetStore) AuthoringSlicesByIDs(_ context.Context, changesetIDs []string) (map[string]*corev1.SliceRef, error) {
+	s.b.mu.Lock()
+	defer s.b.mu.Unlock()
+	out := make(map[string]*corev1.SliceRef, len(changesetIDs))
+	for _, rawID := range changesetIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, seen := out[id]; seen {
+			continue
+		}
+		cs, ok := s.b.changesets[id]
+		if !ok || cs == nil {
+			continue
+		}
+		out[id] = cloneSliceRef(cs.GetAuthoringSlice())
+	}
+	return out, nil
+}
+
 // List filters like the Postgres store. It has no update times, so it lists in
 // id order and its token is the last id returned.
 func (s *ChangesetStore) List(ctx context.Context, filter storage.ChangesetListFilter) ([]*corev1.Changeset, string, error) {

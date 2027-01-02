@@ -619,15 +619,15 @@ func (s *WorkflowV2Store) CountEventsByRoot(ctx context.Context, rootEventID str
 	return n, err
 }
 
-func (s *WorkflowV2Store) GetInvocation(ctx context.Context, invocationID string) (storage.WorkflowInvocationRecord, error) {
+const workflowInvocationSelectCols = `
+	id, account_id, workflow_id, event_id, invocation_key, revision_digest, subject_id, requirement_set_id,
+	current_run_id, attempts_used, max_attempts, manual_reruns, is_preview, preview_changeset_id,
+	preview_patchset_id, trust_level, status, created_at, updated_at`
+
+func scanWorkflowInvocation(row scanner) (storage.WorkflowInvocationRecord, error) {
 	var inv storage.WorkflowInvocationRecord
 	var subj, reqSet, curRun, prevCS, prevPS sql.NullString
-	err := s.db.QueryRowContext(ctx, `
-		select id, account_id, workflow_id, event_id, invocation_key, revision_digest, subject_id, requirement_set_id,
-		       current_run_id, attempts_used, max_attempts, manual_reruns, is_preview, preview_changeset_id,
-		       preview_patchset_id, trust_level, status, created_at, updated_at
-		from workflow_invocations where id = $1
-	`, invocationID).Scan(
+	err := row.Scan(
 		&inv.ID, &inv.AccountID, &inv.WorkflowID, &inv.EventID, &inv.InvocationKey, &inv.RevisionDigest,
 		&subj, &reqSet, &curRun, &inv.AttemptsUsed, &inv.MaxAttempts, &inv.ManualReruns,
 		&inv.IsPreview, &prevCS, &prevPS, &inv.TrustLevel, &inv.Status, &inv.CreatedAt, &inv.UpdatedAt,
@@ -635,12 +635,53 @@ func (s *WorkflowV2Store) GetInvocation(ctx context.Context, invocationID string
 	if errors.Is(err, sql.ErrNoRows) {
 		return storage.WorkflowInvocationRecord{}, storage.ErrNotFound
 	}
+	if err != nil {
+		return storage.WorkflowInvocationRecord{}, err
+	}
 	inv.SubjectID = subj.String
 	inv.RequirementSetID = reqSet.String
 	inv.CurrentRunID = curRun.String
 	inv.PreviewChangesetID = prevCS.String
 	inv.PreviewPatchsetID = prevPS.String
-	return inv, err
+	return inv, nil
+}
+
+func (s *WorkflowV2Store) GetInvocation(ctx context.Context, invocationID string) (storage.WorkflowInvocationRecord, error) {
+	return scanWorkflowInvocation(s.db.QueryRowContext(ctx, `
+		select `+workflowInvocationSelectCols+`
+		from workflow_invocations where id = $1
+	`, invocationID))
+}
+
+func (s *WorkflowV2Store) GetInvocationsByIDs(ctx context.Context, invocationIDs []string) (map[string]storage.WorkflowInvocationRecord, error) {
+	ids := dedupeNonEmptyStrings(invocationIDs)
+	out := make(map[string]storage.WorkflowInvocationRecord, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	if err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select `+workflowInvocationSelectCols+`
+			from workflow_invocations
+			where id in (`+inSQL+`)
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			inv, err := scanWorkflowInvocation(rows)
+			if err != nil {
+				return err
+			}
+			out[inv.ID] = inv
+		}
+		return rows.Err()
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *WorkflowV2Store) UpdateInvocationStatus(ctx context.Context, invocationID, status string) error {
@@ -878,6 +919,38 @@ func (s *WorkflowV2Store) ListChildRuns(ctx context.Context, parentRunID string)
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func (s *WorkflowV2Store) ListChildRunsByParentIDs(ctx context.Context, parentRunIDs []string) (map[string][]storage.WorkflowRunRecord, error) {
+	ids := dedupeNonEmptyStrings(parentRunIDs)
+	out := make(map[string][]storage.WorkflowRunRecord, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	if err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select `+workflowRunSelectCols+`
+			from workflow_runs
+			where parent_run_id in (`+inSQL+`)
+			order by parent_run_id asc, step_index asc, attempt asc
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			r, err := scanWorkflowRun(rows)
+			if err != nil {
+				return err
+			}
+			out[r.ParentRunID] = append(out[r.ParentRunID], r)
+		}
+		return rows.Err()
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *WorkflowV2Store) ListRunnerRunsSince(ctx context.Context, runnerIDs []string, since time.Time, limit int) ([]storage.WorkflowRunRecord, error) {
@@ -1472,6 +1545,40 @@ func (s *WorkflowV2Store) ListRunOutputs(ctx context.Context, runID string) (map
 		out[k] = v
 	}
 	return out, rows.Err()
+}
+
+func (s *WorkflowV2Store) ListRunOutputsByRunIDs(ctx context.Context, runIDs []string) (map[string]map[string]string, error) {
+	ids := dedupeNonEmptyStrings(runIDs)
+	out := make(map[string]map[string]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	if err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select run_id, output_key, output_value
+			from workflow_run_outputs
+			where run_id in (`+inSQL+`)
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var runID, k, v string
+			if err := rows.Scan(&runID, &k, &v); err != nil {
+				return err
+			}
+			if out[runID] == nil {
+				out[runID] = map[string]string{}
+			}
+			out[runID][k] = v
+		}
+		return rows.Err()
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *WorkflowV2Store) AppendRunLog(ctx context.Context, runID string, epoch int, seq int64, stream, chunk string) (bool, int64, error) {

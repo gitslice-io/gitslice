@@ -79,6 +79,11 @@ type ChangesetStore interface {
 
 	Create(ctx context.Context, subjectID string, req *corev1.CreateChangesetRequest) (*corev1.Changeset, error)
 	Get(ctx context.Context, changesetID string) (*corev1.Changeset, error)
+	// AuthoringSlicesByIDs resolves authoring slices for canonical changeset IDs
+	// without hydrating patchsets, object-store payloads, conversation summaries,
+	// or approvals. Missing IDs are omitted; existing changesets with no
+	// authoring slice map to nil.
+	AuthoringSlicesByIDs(ctx context.Context, changesetIDs []string) (map[string]*corev1.SliceRef, error)
 	List(ctx context.Context, filter ChangesetListFilter) ([]*corev1.Changeset, string, error)
 	AuthoringSlicesForTree(ctx context.Context, rootTreeID string) ([]*corev1.SliceRef, error)
 	AddPatchset(ctx context.Context, changesetID, expectedCurrentPatchsetID string, patchset *corev1.Patchset) (*corev1.Patchset, error)

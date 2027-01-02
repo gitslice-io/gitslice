@@ -489,6 +489,7 @@ type WorkflowV2Store interface {
 	CountEventsByRoot(ctx context.Context, rootEventID string) (int, error)
 	CreateOrGetInvocation(ctx context.Context, inv WorkflowInvocationRecord) (WorkflowInvocationRecord, bool, error)
 	GetInvocation(ctx context.Context, invocationID string) (WorkflowInvocationRecord, error)
+	GetInvocationsByIDs(ctx context.Context, invocationIDs []string) (map[string]WorkflowInvocationRecord, error)
 	UpdateInvocationStatus(ctx context.Context, invocationID, status string) error
 
 	// 24h RPC/MCP mutation idempotency deduplication (M5).
@@ -501,6 +502,7 @@ type WorkflowV2Store interface {
 	GetRun(ctx context.Context, runID string) (WorkflowRunRecord, error)
 	ListRuns(ctx context.Context, filter WorkflowRunFilter) ([]WorkflowRunRecord, string, error)
 	ListChildRuns(ctx context.Context, parentRunID string) ([]WorkflowRunRecord, error)
+	ListChildRunsByParentIDs(ctx context.Context, parentRunIDs []string) (map[string][]WorkflowRunRecord, error)
 	ListRunnerRunsSince(ctx context.Context, runnerIDs []string, since time.Time, limit int) ([]WorkflowRunRecord, error)
 	ListClaimableRunnerRuns(ctx context.Context, limit int) ([]WorkflowRunRecord, error)
 	CountEligibleQueuedRuns(ctx context.Context, runnerID string) (int, error)
@@ -534,6 +536,7 @@ type WorkflowV2Store interface {
 	SetRunState(ctx context.Context, runID string, epoch int, stateJSON string) error
 	SetRunOutput(ctx context.Context, runID string, epoch int, key, value string) error
 	ListRunOutputs(ctx context.Context, runID string) (map[string]string, error)
+	ListRunOutputsByRunIDs(ctx context.Context, runIDs []string) (map[string]map[string]string, error)
 	AppendRunLog(ctx context.Context, runID string, epoch int, seq int64, stream, chunk string) (inserted bool, assignedSeq int64, err error)
 	ListRunLogs(ctx context.Context, runID string, afterSeq int64, limit int) (logs []WorkflowRunLogRecord, minRetained, archivedSeq int64, hasMore bool, err error)
 

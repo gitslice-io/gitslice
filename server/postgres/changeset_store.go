@@ -188,6 +188,44 @@ func (s *ChangesetStore) Get(ctx context.Context, changesetID string) (*corev1.C
 	return items[0], nil
 }
 
+// AuthoringSlicesByIDs resolves authoring slices for canonical changeset IDs
+// directly from the changesets table without hydrating patchsets, offloaded
+// object-store payloads, conversation summaries, or approvals.
+func (s *ChangesetStore) AuthoringSlicesByIDs(ctx context.Context, changesetIDs []string) (map[string]*corev1.SliceRef, error) {
+	ids := dedupeNonEmptyStrings(changesetIDs)
+	out := make(map[string]*corev1.SliceRef, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	if err := sqldb.ChunkSlice(ids, 1000, func(chunk []string) error {
+		inSQL, args := inClauseStrings(1, chunk)
+		rows, err := s.db.QueryContext(ctx, `
+			select id, authoring_account, authoring_slice
+			from changesets
+			where id in (`+inSQL+`)
+		`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, account, slice string
+			if err := rows.Scan(&id, &account, &slice); err != nil {
+				return err
+			}
+			if account != "" && slice != "" {
+				out[id] = &corev1.SliceRef{Account: account, Slice: slice}
+			} else {
+				out[id] = nil
+			}
+		}
+		return rows.Err()
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // GetForDiff loads a changeset for DiffChangeset while hydrating offloaded
 // object-store patchset payloads only for the patchsets needed by fromSelector
 // and toSelector (skipping approvals, conversation summaries, and unrelated

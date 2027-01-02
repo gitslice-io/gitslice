@@ -474,4 +474,16 @@ func TestTreeAuthorizationLookups(t *testing.T) {
 	if len(none) != 0 {
 		t.Fatalf("AuthoringSlicesForTree(missing) = %+v, want empty", none)
 	}
+
+	byID, err := store.Changesets().AuthoringSlicesByIDs(ctx, []string{ps.GetChangesetId(), ps.GetChangesetId(), "cs_missing", ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byID) != 1 || byID[ps.GetChangesetId()].GetAccount() != "acme" || byID[ps.GetChangesetId()].GetSlice() != "payment" {
+		t.Fatalf("AuthoringSlicesByIDs = %+v, want {%s: acme/payment}", byID, ps.GetChangesetId())
+	}
+	emptyByID, err := store.Changesets().AuthoringSlicesByIDs(ctx, nil)
+	if err != nil || len(emptyByID) != 0 {
+		t.Fatalf("AuthoringSlicesByIDs(nil) = (%+v, %v), want empty", emptyByID, err)
+	}
 }

@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
 	"gitslice.io/gitslice/server/storage"
@@ -468,6 +469,31 @@ func (s *WorkflowV2Store) ListRunOutputs(_ context.Context, runID string) (map[s
 	out := make(map[string]string, len(s.runOutputs[runID]))
 	for k, v := range s.runOutputs[runID] {
 		out[k] = v
+	}
+	return out, nil
+}
+
+func (s *WorkflowV2Store) ListRunOutputsByRunIDs(_ context.Context, runIDs []string) (map[string]map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]map[string]string, len(runIDs))
+	for _, rawID := range runIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, seen := out[id]; seen {
+			continue
+		}
+		src := s.runOutputs[id]
+		if len(src) == 0 {
+			continue
+		}
+		cp := make(map[string]string, len(src))
+		for k, v := range src {
+			cp[k] = v
+		}
+		out[id] = cp
 	}
 	return out, nil
 }

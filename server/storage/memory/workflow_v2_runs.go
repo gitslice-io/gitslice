@@ -199,6 +199,37 @@ func (s *WorkflowV2Store) ListChildRuns(_ context.Context, parentRunID string) (
 	return out, nil
 }
 
+func (s *WorkflowV2Store) ListChildRunsByParentIDs(_ context.Context, parentRunIDs []string) (map[string][]storage.WorkflowRunRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	wanted := make(map[string]struct{}, len(parentRunIDs))
+	for _, rawID := range parentRunIDs {
+		id := strings.TrimSpace(rawID)
+		if id != "" {
+			wanted[id] = struct{}{}
+		}
+	}
+	out := make(map[string][]storage.WorkflowRunRecord, len(wanted))
+	if len(wanted) == 0 {
+		return out, nil
+	}
+	for _, r := range s.runs {
+		if _, ok := wanted[r.ParentRunID]; ok {
+			out[r.ParentRunID] = append(out[r.ParentRunID], r)
+		}
+	}
+	for parentID, children := range out {
+		sort.Slice(children, func(i, j int) bool {
+			if children[i].StepIndex != children[j].StepIndex {
+				return children[i].StepIndex < children[j].StepIndex
+			}
+			return children[i].Attempt < children[j].Attempt
+		})
+		out[parentID] = children
+	}
+	return out, nil
+}
+
 func (s *WorkflowV2Store) ListRunnerRunsSince(_ context.Context, runnerIDs []string, since time.Time, limit int) ([]storage.WorkflowRunRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

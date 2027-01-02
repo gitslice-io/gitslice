@@ -462,4 +462,61 @@ func runWorkflowV2StoreSuite(t *testing.T, ctx context.Context, db *DB) {
 	if err := st.AcquireConcurrency(ctx, "trusted", "acme", "post-restart-seq-test", "inv_1", time.Minute, freshSeq); err != nil {
 		t.Fatalf("post-restart seeded seq=%d failed AcquireConcurrency: %v", freshSeq, err)
 	}
+
+	// 12. Batch read helpers used by WorkflowService.ListRuns (invocations, outputs, child runs).
+	invBatch, err := st.GetInvocationsByIDs(ctx, []string{"inv_1", "inv_1", "inv_missing", ""})
+	if err != nil || len(invBatch) != 1 || invBatch["inv_1"].ID != "inv_1" {
+		t.Fatalf("GetInvocationsByIDs = (%+v, %v), want 1 entry for inv_1", invBatch, err)
+	}
+	if emptyInv, err := st.GetInvocationsByIDs(ctx, nil); err != nil || len(emptyInv) != 0 {
+		t.Fatalf("GetInvocationsByIDs(nil) = (%+v, %v), want empty", emptyInv, err)
+	}
+	if _, _, err := st.CreateOrGetInvocation(ctx, storage.WorkflowInvocationRecord{
+		ID: "inv_batch_parent", AccountID: "acme", WorkflowID: "backend/pipe", EventID: ev1ID,
+		InvocationKey: "ik_batch_parent", RevisionDigest: rev.RevisionDigest, MaxAttempts: 2,
+	}); err != nil {
+		t.Fatalf("CreateOrGetInvocation(batch_parent): %v", err)
+	}
+	if err := st.CreateRootRun(ctx, storage.WorkflowRunRecord{
+		ID: "run_batch_parent", AccountID: "acme", WorkflowID: "backend/pipe", InvocationID: "inv_batch_parent",
+		ExecutionTarget: "hosted", TrustClass: "hosted",
+	}); err != nil {
+		t.Fatalf("CreateRootRun(batch_parent): %v", err)
+	}
+	parentStarted, _, err := st.StartHostedRun(ctx, "run_batch_parent", "lease_batch_parent", freshSeq+1, time.Minute)
+	if err != nil {
+		t.Fatalf("StartHostedRun(batch_parent): %v", err)
+	}
+	if err := st.SetRunOutput(ctx, "run_batch_parent", parentStarted.ExecutionEpoch, "k1", "v1"); err != nil {
+		t.Fatalf("SetRunOutput: %v", err)
+	}
+	dl := time.Now().UTC().Add(time.Minute)
+	if err := st.SetRunWaitingForSteps(ctx, "run_batch_parent", parentStarted.ExecutionEpoch, &dl); err != nil {
+		t.Fatalf("SetRunWaitingForSteps: %v", err)
+	}
+	for _, step := range []struct {
+		id  string
+		key string
+		idx int
+	}{
+		{id: "run_batch_child_2", key: "test", idx: 1},
+		{id: "run_batch_child_1", key: "build", idx: 0},
+	} {
+		if err := st.CreateChildRun(ctx, "run_batch_parent", storage.WorkflowRunRecord{
+			ID: step.id, AccountID: "acme", WorkflowID: "backend/pipe", InvocationID: "inv_batch_parent",
+			StepKey: step.key, StepIndex: step.idx, ExecutionTarget: "hosted", TrustClass: "hosted",
+		}); err != nil {
+			t.Fatalf("CreateChildRun(%s): %v", step.id, err)
+		}
+	}
+	outsByRun, err := st.ListRunOutputsByRunIDs(ctx, []string{"run_batch_parent", "run_batch_parent", "run_missing"})
+	if err != nil || outsByRun["run_batch_parent"]["k1"] != "v1" || len(outsByRun) != 1 {
+		t.Fatalf("ListRunOutputsByRunIDs = (%+v, %v), want run_batch_parent[k1]=v1", outsByRun, err)
+	}
+	childrenByParent, err := st.ListChildRunsByParentIDs(ctx, []string{"run_batch_parent", "run_missing"})
+	if err != nil || len(childrenByParent["run_batch_parent"]) != 2 ||
+		childrenByParent["run_batch_parent"][0].ID != "run_batch_child_1" ||
+		childrenByParent["run_batch_parent"][1].ID != "run_batch_child_2" {
+		t.Fatalf("ListChildRunsByParentIDs = (%+v, %v), want ordered [run_batch_child_1, run_batch_child_2]", childrenByParent, err)
+	}
 }
