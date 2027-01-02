@@ -26,7 +26,7 @@ runs_on:
 bash:
   checkout: folder
   run: |
-    set -euo pipefail
+    set -eu
 
     export PATH="/usr/local/go/bin:$PATH"
     if [ -n "${GITSLICE_DEPLOY_CACHE_ROOT:-}" ]; then
@@ -313,8 +313,7 @@ bash:
       exit 1
     fi
 
-    TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
-    if [[ ! "$TAG" =~ $TAG_RE ]]; then
+    if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
       echo "skipping non-semver tag: $TAG"
       exit 0
     fi
@@ -333,8 +332,7 @@ bash:
     echo "== building gs ${TAG} (commit ${COMMIT:-unknown}) from ./cli"
     (cd cli && GOWORK=off go mod download)
 
-    TARGETS=(linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64)
-    for target in "${TARGETS[@]}"; do
+    for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
       os="${target%/*}"
       arch="${target#*/}"
       name="gs_${os}_${arch}"
