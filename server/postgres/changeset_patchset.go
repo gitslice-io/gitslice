@@ -257,14 +257,16 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 				id, changeset_id, number, base_commit_id, author_subject_id, file_edits,
 				changed_paths, coverage, path_bases, read_set, write_set, conflicts, kind, submit_requirements,
 				base_kind, base_patchset_id, base_tree_id, result_tree_id, stack_parent_patchset_id, created_at,
-				acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id, payload_object_key
+				acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id, payload_object_key,
+				actor_model, actor_model_family, actor_model_attested
 			)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
 		`, patchset.Id, changesetID, patchset.Number, patchset.BaseCommitId, patchset.Author,
 			fileEditsVal, changedPathsVal, coverageVal, pathBasesVal,
 			readSetVal, writeSetVal, conflictsVal, patchset.Kind, jsonVal(patchset.SubmitRequirements),
 			patchset.BaseKind, nullString(patchset.BasePatchsetId), nullString(patchset.BaseTreeId), nullString(patchset.ResultTreeId), nullString(patchset.StackParentPatchsetId), createdAt,
-			psAttr.ActingSubjectID, psAttr.ControllerSubjectID, psAttr.KeyID, psAttr.DaemonID, psAttr.ConversationID, payloadObjectKey)
+			psAttr.ActingSubjectID, psAttr.ControllerSubjectID, psAttr.KeyID, psAttr.DaemonID, psAttr.ConversationID, payloadObjectKey,
+			psAttr.Model, psAttr.ModelFamily, psAttr.ModelAttested)
 		if err != nil {
 			return nil, err
 		}
@@ -308,7 +310,8 @@ func (s *ChangesetStore) AddPatchset(ctx context.Context, changesetID, expectedC
 const patchsetSelectColumns = `id, changeset_id, number, base_commit_id, author_subject_id, created_at,
 		       changed_paths, file_edits, coverage, path_bases, read_set, write_set, conflicts, kind, submit_requirements,
 		       base_kind, base_patchset_id, base_tree_id, result_tree_id, stack_parent_patchset_id,
-		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id, payload_object_key`
+		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id, payload_object_key,
+		       actor_model, actor_model_family, actor_model_attested`
 
 type scannedPatchset struct {
 	patchset   *corev1.Patchset
@@ -581,7 +584,8 @@ func scanPatchset(row scanner) (*corev1.Patchset, string, error) {
 		jsonCol(&patchset.Conflicts), &patchset.Kind, jsonCol(&patchset.SubmitRequirements),
 		&patchset.BaseKind, &basePatchsetID, &baseTreeID, &resultTreeID, &stackParentPatchsetID,
 		&attr.ActingSubjectID, &attr.ControllerSubjectID, &attr.KeyID, &attr.DaemonID, &attr.ConversationID,
-		&payloadObjectKey)
+		&payloadObjectKey,
+		&attr.Model, &attr.ModelFamily, &attr.ModelAttested)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", ErrNotFound
 	}

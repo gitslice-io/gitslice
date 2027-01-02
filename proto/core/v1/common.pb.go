@@ -279,6 +279,9 @@ type ActorAttribution struct {
 	DaemonId            string                 `protobuf:"bytes,6,opt,name=daemon_id,json=daemonId,proto3" json:"daemon_id,omitempty"`
 	DaemonName          string                 `protobuf:"bytes,7,opt,name=daemon_name,json=daemonName,proto3" json:"daemon_name,omitempty"`
 	ConversationId      string                 `protobuf:"bytes,8,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
+	Model               string                 `protobuf:"bytes,9,opt,name=model,proto3" json:"model,omitempty"`
+	ModelFamily         string                 `protobuf:"bytes,10,opt,name=model_family,json=modelFamily,proto3" json:"model_family,omitempty"`
+	ModelAttested       bool                   `protobuf:"varint,11,opt,name=model_attested,json=modelAttested,proto3" json:"model_attested,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -367,6 +370,27 @@ func (x *ActorAttribution) GetConversationId() string {
 		return x.ConversationId
 	}
 	return ""
+}
+
+func (x *ActorAttribution) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *ActorAttribution) GetModelFamily() string {
+	if x != nil {
+		return x.ModelFamily
+	}
+	return ""
+}
+
+func (x *ActorAttribution) GetModelAttested() bool {
+	if x != nil {
+		return x.ModelAttested
+	}
+	return false
 }
 
 // Execution timing and cache telemetry reported by a runner for a check or
@@ -479,7 +503,7 @@ const file_proto_core_v1_common_proto_rawDesc = "" +
 	"\ablob_id\x18\x06 \x01(\tR\x06blobId\x12%\n" +
 	"\x0esymlink_target\x18\a \x01(\tR\rsymlinkTarget\x12\x12\n" +
 	"\x04size\x18\b \x01(\x03R\x04size\x12!\n" +
-	"\fcontent_hash\x18\t \x01(\tR\vcontentHash\"\xca\x02\n" +
+	"\fcontent_hash\x18\t \x01(\tR\vcontentHash\"\xaa\x03\n" +
 	"\x10ActorAttribution\x12*\n" +
 	"\x11acting_subject_id\x18\x01 \x01(\tR\x0factingSubjectId\x12'\n" +
 	"\x0facting_username\x18\x02 \x01(\tR\x0eactingUsername\x122\n" +
@@ -489,7 +513,11 @@ const file_proto_core_v1_common_proto_rawDesc = "" +
 	"\tdaemon_id\x18\x06 \x01(\tR\bdaemonId\x12\x1f\n" +
 	"\vdaemon_name\x18\a \x01(\tR\n" +
 	"daemonName\x12'\n" +
-	"\x0fconversation_id\x18\b \x01(\tR\x0econversationId\"\xbd\x01\n" +
+	"\x0fconversation_id\x18\b \x01(\tR\x0econversationId\x12\x14\n" +
+	"\x05model\x18\t \x01(\tR\x05model\x12!\n" +
+	"\fmodel_family\x18\n" +
+	" \x01(\tR\vmodelFamily\x12%\n" +
+	"\x0emodel_attested\x18\v \x01(\bR\rmodelAttested\"\xbd\x01\n" +
 	"\n" +
 	"RunMetrics\x12\x19\n" +
 	"\bsetup_ms\x18\x01 \x01(\x03R\asetupMs\x12\x15\n" +

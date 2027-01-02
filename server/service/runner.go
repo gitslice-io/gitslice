@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/contracts/workflowspec"
 	"gitslice.io/gitslice/core/objectid"
 	corev1 "gitslice.io/gitslice/proto/core/v1"
@@ -886,21 +887,25 @@ func (s *RunnerService) buildRunnerAssignment(
 			if timeout <= 0 {
 				timeout = 20 * time.Minute
 			}
+			attestedModel := strings.TrimSpace(wf.Agent.Model)
+			attestedModelFamily := model.NormalizeModelFamily(attestedModel)
 			// Mint with a clean server context so an incoming runner API key principal
 			// on Connect never conflicts with or attenuates the target actor key.
 			mintCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			key, secret, agentSubjID, agentAcct, kerr := s.Auth.CreateAPIKey(mintCtx, storage.CreateAPIKeyInput{
-				ActorID:            mintActorID,
-				Name:               "wf-" + run.ID,
-				MaxRole:            role,
-				Purpose:            workflowActorPrefix + run.ID,
-				DelegatorSubjectID: delegatorSubjectID,
-				DaemonID:           runnerID,
-				ExpiresAt:          time.Now().UTC().Add(timeout + 5*time.Minute),
-				HasSliceScope:      len(sliceIDs) > 0,
-				SliceIDs:           sliceIDs,
-				WritePathGlobs:     writePathGlobs,
-				MaxChangesets:      int32(wf.Agent.MaxChangesets),
+				ActorID:             mintActorID,
+				Name:                "wf-" + run.ID,
+				MaxRole:             role,
+				Purpose:             workflowActorPrefix + run.ID,
+				DelegatorSubjectID:  delegatorSubjectID,
+				DaemonID:            runnerID,
+				ExpiresAt:           time.Now().UTC().Add(timeout + 5*time.Minute),
+				HasSliceScope:       len(sliceIDs) > 0,
+				SliceIDs:            sliceIDs,
+				WritePathGlobs:      writePathGlobs,
+				MaxChangesets:       int32(wf.Agent.MaxChangesets),
+				AttestedModel:       attestedModel,
+				AttestedModelFamily: attestedModelFamily,
 			})
 			cancel()
 			if kerr != nil || strings.TrimSpace(secret) == "" {

@@ -102,7 +102,8 @@ func apiKeyColumnsFor(d sqldb.Dialect) string {
 	coalesce(max_role, ''), coalesce(parent_key_id, ''),
 	purpose, daemon_id, conversation_id,
 	` + apiKeyWritePathGlobsExpr(d, "") + `,
-	max_changesets, changesets_used, delegator_subject_id`
+	max_changesets, changesets_used, delegator_subject_id,
+	attested_model, attested_model_family`
 }
 
 func scanAPIKey(row scanner) (storage.APIKey, error) {
@@ -114,6 +115,7 @@ func scanAPIKey(row scanner) (storage.APIKey, error) {
 		&key.HasSliceScope, &sliceIDsJSON, &key.MaxRole, &key.ParentKeyID,
 		&key.Purpose, &key.DaemonID, &key.ConversationID,
 		&writePathsJSON, &key.MaxChangesets, &key.ChangesetsUsed, &key.DelegatorSubjectID,
+		&key.AttestedModel, &key.AttestedModelFamily,
 	); err != nil {
 		return storage.APIKey{}, err
 	}
@@ -265,17 +267,20 @@ func (s *AuthStore) CreateAPIKey(ctx context.Context, in storage.CreateAPIKeyInp
 				insert into api_keys(
 					id, subject_id, name, token_hash, created_at, expires_at,
 					slice_ids, max_role, parent_key_id, purpose, daemon_id, conversation_id,
-					write_path_globs, max_changesets, delegator_subject_id
+					write_path_globs, max_changesets, delegator_subject_id,
+					attested_model, attested_model_family
 				)
 				values (
 					$1, $2, $3, $4, now(), $5,
 					$6, nullif($7, ''), nullif($8, ''), $9, $10, $11,
-					$12, $13, $14
+					$12, $13, $14,
+					$15, $16
 				)
 			`, keyID, subjectID, normalized.Name, hashed, expiresAt,
 				sliceIDsJSON, normalized.MaxRole, normalized.ParentKeyID,
 				normalized.Purpose, normalized.DaemonID, normalized.ConversationID,
 				writePathsJSON, normalized.MaxChangesets, normalized.DelegatorSubjectID,
+				normalized.AttestedModel, normalized.AttestedModelFamily,
 			); err != nil {
 				return createResult{}, err
 			}
@@ -287,19 +292,22 @@ func (s *AuthStore) CreateAPIKey(ctx context.Context, in storage.CreateAPIKeyInp
 				insert into api_keys(
 					id, subject_id, name, token_hash, created_at, expires_at,
 					slice_ids, max_role, parent_key_id, purpose, daemon_id, conversation_id,
-					write_path_globs, max_changesets, delegator_subject_id
+					write_path_globs, max_changesets, delegator_subject_id,
+					attested_model, attested_model_family
 				)
 				values (
 					$1, $2, $3, $4, now(), $5,
 					case when $6::boolean then coalesce($7::text[], '{}'::text[]) else null end,
 					nullif($8, ''), nullif($9, ''), $10, $11, $12,
-					coalesce($13::text[], '{}'::text[]), $14, $15
+					coalesce($13::text[], '{}'::text[]), $14, $15,
+					$16, $17
 				)
 				returning `+apiKeyColumnsFor(d),
 				keyID, subjectID, normalized.Name, hashed, expiresAt,
 				normalized.HasSliceScope, sliceIDsArg, normalized.MaxRole, normalized.ParentKeyID,
 				normalized.Purpose, normalized.DaemonID, normalized.ConversationID,
 				writePathsArg, normalized.MaxChangesets, normalized.DelegatorSubjectID,
+				normalized.AttestedModel, normalized.AttestedModelFamily,
 			))
 		}
 		if err != nil {

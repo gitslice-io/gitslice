@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/server/storage"
 )
@@ -327,10 +328,13 @@ func (s *AuthStore) EnrollAgent(ctx context.Context, in storage.EnrollAgentInput
 			return nil, err
 		}
 
+		defaultModel := strings.TrimSpace(in.DefaultModel)
+		defaultModelFamily := model.NormalizeModelFamily(defaultModel)
+
 		if _, err := tx.ExecContext(ctx, `
-			insert into subjects(id, kind, external_provider, external_subject, display_name, controller_subject_id, created_at)
-			values ($1, 'agent', 'account_agent', $2, $3, $4, now())
-		`, agentSubjectID, externalSubject, displayName, actorID); err != nil {
+			insert into subjects(id, kind, external_provider, external_subject, display_name, controller_subject_id, default_model, default_model_family, created_at)
+			values ($1, 'agent', 'account_agent', $2, $3, $4, $5, $6, now())
+		`, agentSubjectID, externalSubject, displayName, actorID, defaultModel, defaultModelFamily); err != nil {
 			return nil, err
 		}
 
@@ -393,17 +397,20 @@ func (s *AuthStore) EnrollAgent(ctx context.Context, in storage.EnrollAgentInput
 				insert into api_keys(
 					id, subject_id, name, token_hash, created_at, expires_at,
 					slice_ids, max_role, parent_key_id, purpose, daemon_id, conversation_id,
-					write_path_globs, max_changesets, delegator_subject_id
+					write_path_globs, max_changesets, delegator_subject_id,
+					attested_model, attested_model_family
 				)
 				values (
 					$1, $2, $3, $4, now(), $5,
 					$6, nullif($7, ''), nullif($8, ''), $9, $10, $11,
-					$12, $13, $14
+					$12, $13, $14,
+					$15, $16
 				)
 			`, keyID, agentSubjectID, normalized.Name, hashedToken, expiresAt,
 				sliceIDsJSON, normalized.MaxRole, normalized.ParentKeyID,
 				normalized.Purpose, normalized.DaemonID, normalized.ConversationID,
 				writePathsJSON, normalized.MaxChangesets, normalized.DelegatorSubjectID,
+				defaultModel, defaultModelFamily,
 			); err != nil {
 				return nil, err
 			}
@@ -415,31 +422,36 @@ func (s *AuthStore) EnrollAgent(ctx context.Context, in storage.EnrollAgentInput
 				insert into api_keys(
 					id, subject_id, name, token_hash, created_at, expires_at,
 					slice_ids, max_role, parent_key_id, purpose, daemon_id, conversation_id,
-					write_path_globs, max_changesets, delegator_subject_id
+					write_path_globs, max_changesets, delegator_subject_id,
+					attested_model, attested_model_family
 				)
 				values (
 					$1, $2, $3, $4, now(), $5,
 					case when $6::boolean then coalesce($7::text[], '{}'::text[]) else null end,
 					nullif($8, ''), nullif($9, ''), $10, $11, $12,
-					coalesce($13::text[], '{}'::text[]), $14, $15
+					coalesce($13::text[], '{}'::text[]), $14, $15,
+					$16, $17
 				)
 				returning `+apiKeyColumnsFor(dialect),
 				keyID, agentSubjectID, normalized.Name, hashedToken, expiresAt,
 				normalized.HasSliceScope, sliceIDsArg, normalized.MaxRole, normalized.ParentKeyID,
 				normalized.Purpose, normalized.DaemonID, normalized.ConversationID,
 				writePathsArg, normalized.MaxChangesets, normalized.DelegatorSubjectID,
+				defaultModel, defaultModelFamily,
 			))
 		}
 		if err != nil {
 			return nil, err
 		}
 		return &storage.EnrollAgentResult{
-			AgentSubjectID: agentSubjectID,
-			Username:       name,
-			Account:        account,
-			Role:           role,
-			Key:            key,
-			Secret:         secret,
+			AgentSubjectID:     agentSubjectID,
+			Username:           name,
+			Account:            account,
+			Role:               role,
+			Key:                key,
+			Secret:             secret,
+			DefaultModel:       defaultModel,
+			DefaultModelFamily: defaultModelFamily,
 		}, nil
 	})
 }
@@ -547,7 +559,8 @@ func (s *AuthStore) ListOwnedAgents(ctx context.Context, subjectID string) ([]st
 	rows, err := s.db.QueryContext(ctx, `
 		select r.subject_id, agent.display_name, a.slug, r.created_at,
 		       r.claimed_at,
-		       (select max(k.last_used_at) from api_keys k where k.subject_id = r.subject_id)
+		       (select max(k.last_used_at) from api_keys k where k.subject_id = r.subject_id),
+		       agent.default_model, agent.default_model_family
 		from agent_registrations r
 		join subjects agent on agent.id = r.subject_id
 		join accounts a on a.id = r.account_id
@@ -563,7 +576,10 @@ func (s *AuthStore) ListOwnedAgents(ctx context.Context, subjectID string) ([]st
 	for rows.Next() {
 		var agent storage.OwnedAgent
 		var claimedAt, lastActiveAt sql.NullTime
-		if err := rows.Scan(&agent.AgentSubjectID, &agent.AgentDisplayName, &agent.Account, &agent.RegisteredAt, &claimedAt, &lastActiveAt); err != nil {
+		if err := rows.Scan(
+			&agent.AgentSubjectID, &agent.AgentDisplayName, &agent.Account, &agent.RegisteredAt,
+			&claimedAt, &lastActiveAt, &agent.DefaultModel, &agent.DefaultModelFamily,
+		); err != nil {
 			return nil, err
 		}
 		agent.RegisteredAt = agent.RegisteredAt.UTC()

@@ -39,6 +39,9 @@ message ActorAttribution {
   string daemon_id = 6;
   string daemon_name = 7;
   string conversation_id = 8;
+  string model = 9;
+  string model_family = 10;
+  bool model_attested = 11;
 }
 
 // Execution timing and cache telemetry reported by a runner for a check or

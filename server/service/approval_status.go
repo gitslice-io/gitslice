@@ -106,7 +106,7 @@ func (s *ChangesetService) populateApprovalStatusWithSlice(ctx context.Context, 
 			if reqItem := s.evaluateGitsliceConfigRequirement(ctx, cs, patchset, headCommitID, approverIDs); reqItem != nil {
 				requirements = append(requirements, reqItem)
 			}
-			ownerReqs := s.evaluatePathOwnerRequirements(ctx, patchset, headCommitID, authorIDs, approverIDs)
+			ownerReqs := s.evaluatePathOwnerRequirements(ctx, cs, patchset, headCommitID, authorIDs, approverIDs)
 			requirements = append(requirements, ownerReqs...)
 			if folderRequired, err := s.folderRequiredChecksAtCommit(ctx, cs, patchset, headCommitID); err == nil && len(folderRequired) > 0 {
 				if cs.SubmitRequirements == nil {
@@ -220,6 +220,7 @@ func (s *ChangesetService) evaluateGitsliceConfigRequirement(
 
 func (s *ChangesetService) evaluatePathOwnerRequirements(
 	ctx context.Context,
+	cs *corev1.Changeset,
 	patchset *corev1.Patchset,
 	headCommitID string,
 	authorIDs []string,
@@ -240,7 +241,8 @@ func (s *ChangesetService) evaluatePathOwnerRequirements(
 	if err != nil {
 		return nil
 	}
-	if len(collected.ruleOrder) == 0 && len(collected.agentReviewOrder) == 0 && len(collected.harnessOrder) == 0 {
+	if len(collected.ruleOrder) == 0 && len(collected.agentReviewOrder) == 0 && len(collected.harnessOrder) == 0 &&
+		len(collected.agentApprovalOrder) == 0 && len(collected.requireResolvedP0P1Order) == 0 && len(collected.blockOnChangesRequestedOrder) == 0 {
 		return nil
 	}
 
@@ -253,7 +255,7 @@ func (s *ChangesetService) evaluatePathOwnerRequirements(
 
 	resolvedUserCache := map[string]string{}
 	resolvedGroupCache := map[string][]string{}
-	out := make([]*corev1.ApprovalRequirement, 0, len(collected.ruleOrder)+len(collected.agentReviewOrder)+len(collected.harnessOrder))
+	out := make([]*corev1.ApprovalRequirement, 0, len(collected.ruleOrder)+len(collected.agentReviewOrder)+len(collected.harnessOrder)+len(collected.agentApprovalOrder)+2)
 	for _, key := range collected.ruleOrder {
 		g := collected.rules[key]
 		effectiveRequireHuman := g.match.Rule.RequireHuman
@@ -370,6 +372,52 @@ func (s *ChangesetService) evaluatePathOwnerRequirements(
 			Detail:    fmt.Sprintf("%s (%s)", summarizeMatchedPaths(hg.paths), hg.configPath),
 		})
 	}
+
+	for _, aKey := range collected.agentApprovalOrder {
+		ag := collected.agentApprovals[aKey]
+		res, authorFams, evalErr := s.evaluateAgentApprovalPolicy(ctx, cs, patchset, authorIDs, approverIDs, ag.policy)
+		if evalErr != nil {
+			continue
+		}
+		out = append(out, &corev1.ApprovalRequirement{
+			Kind:      "agent_approval",
+			Satisfied: int(res.MatchedCount) >= ag.policy.Require,
+			Required:  int32(ag.policy.Require),
+			Current:   res.MatchedCount,
+			Label:     formatAgentApprovalLabel(ag.policy, authorFams),
+			Detail:    fmt.Sprintf("%s (%s)", summarizeMatchedPaths(ag.paths), ag.configPath),
+		})
+	}
+
+	if cs != nil && patchset != nil && s.Changesets != nil {
+		if len(collected.requireResolvedP0P1Order) > 0 {
+			if openBlocking, err := s.countUnresolvedBlockingThreads(ctx, cs.GetId(), "p1"); err == nil {
+				cfgPath := collected.requireResolvedP0P1Order[0]
+				out = append(out, &corev1.ApprovalRequirement{
+					Kind:      "resolved_p0_p1",
+					Satisfied: openBlocking == 0,
+					Required:  0,
+					Current:   openBlocking,
+					Label:     "Resolved P0/P1 review threads",
+					Detail:    fmt.Sprintf("%s (%s)", summarizeMatchedPaths(collected.requireResolvedP0P1ByConfig[cfgPath]), cfgPath),
+				})
+			}
+		}
+		if len(collected.blockOnChangesRequestedOrder) > 0 {
+			if crCount, err := s.countChangesRequestedOnPatchset(ctx, cs.GetId(), patchset.GetId()); err == nil {
+				cfgPath := collected.blockOnChangesRequestedOrder[0]
+				out = append(out, &corev1.ApprovalRequirement{
+					Kind:      "changes_requested",
+					Satisfied: crCount == 0,
+					Required:  0,
+					Current:   crCount,
+					Label:     "No active changes requested",
+					Detail:    fmt.Sprintf("%s (%s)", summarizeMatchedPaths(collected.blockOnChangesRequestedByCfg[cfgPath]), cfgPath),
+				})
+			}
+		}
+	}
+
 	return out
 }
 

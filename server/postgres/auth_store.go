@@ -44,6 +44,7 @@ func (s *AuthStore) principalForAPIKey(ctx context.Context, token string) (*auth
 	var lastUsedAt sql.NullTime
 	var parentKeyID sql.NullString
 	var sliceIDsJSON, writePathsJSON string
+	var keyAttestedModel, keyAttestedFamily, subjDefaultModel, subjDefaultFamily string
 	d := dialectForDB(s.db)
 	err := s.db.QueryRowContext(ctx, `
 		select k.id, k.last_used_at, k.parent_key_id,
@@ -53,7 +54,9 @@ func (s *AuthStore) principalForAPIKey(ctx context.Context, token string) (*auth
 		       `+apiKeyWritePathGlobsExpr(d, "k.")+`,
 		       k.max_changesets, k.changesets_used, k.delegator_subject_id,
 		       k.purpose, k.daemon_id, k.conversation_id,
-		       subjects.id, subjects.kind, coalesce(subjects.controller_subject_id, '')
+		       k.attested_model, k.attested_model_family,
+		       subjects.id, subjects.kind, coalesce(subjects.controller_subject_id, ''),
+		       subjects.default_model, subjects.default_model_family
 		from api_keys k
 		join subjects on subjects.id = k.subject_id
 		where k.token_hash = $1
@@ -64,13 +67,22 @@ func (s *AuthStore) principalForAPIKey(ctx context.Context, token string) (*auth
 		&principal.HasSliceScope, &sliceIDsJSON, &principal.MaxRole,
 		&writePathsJSON, &principal.MaxChangesets, &principal.ChangesetsUsed, &principal.DelegatorSubjectID,
 		&principal.Purpose, &principal.DaemonID, &principal.ConversationID,
+		&keyAttestedModel, &keyAttestedFamily,
 		&principal.SubjectID, &principal.SubjectKind, &principal.ControllerSubjectID,
+		&subjDefaultModel, &subjDefaultFamily,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrUnauthenticated
 	}
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(keyAttestedModel) != "" || strings.TrimSpace(keyAttestedFamily) != "" {
+		principal.AttestedModel = strings.TrimSpace(keyAttestedModel)
+		principal.AttestedModelFamily = strings.TrimSpace(keyAttestedFamily)
+	} else {
+		principal.AttestedModel = strings.TrimSpace(subjDefaultModel)
+		principal.AttestedModelFamily = strings.TrimSpace(subjDefaultFamily)
 	}
 	// Delegated keys (with a parent_key_id) must have an unbroken, active,
 	// non-revoked ancestor chain all the way to a root key.
@@ -117,13 +129,17 @@ func (s *AuthStore) AuthenticateToken(ctx context.Context, token string) (*authc
 	}
 	var principal authctx.Principal
 	err := s.db.QueryRowContext(ctx, `
-		select subjects.id, subjects.kind, coalesce(subjects.controller_subject_id, '')
+		select subjects.id, subjects.kind, coalesce(subjects.controller_subject_id, ''),
+		       subjects.default_model, subjects.default_model_family
 		from sessions
 		join subjects on subjects.id = sessions.subject_id
 		where sessions.token_hash = $1
 		  and sessions.revoked_at is null
 		  and sessions.expires_at > now()
-	`, tokenHash(token)).Scan(&principal.SubjectID, &principal.SubjectKind, &principal.ControllerSubjectID)
+	`, tokenHash(token)).Scan(
+		&principal.SubjectID, &principal.SubjectKind, &principal.ControllerSubjectID,
+		&principal.AttestedModel, &principal.AttestedModelFamily,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrUnauthenticated
 	}

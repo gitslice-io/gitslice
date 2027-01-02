@@ -45,17 +45,24 @@ func (s *ChangesetStore) Approve(ctx context.Context, changesetID, subjectID str
 		attr := resolveAttributionQuery(ctx, tx, subjectID)
 		approveSQL := dialectForDB(s.db).UpsertDoNothingSQL(
 			"approvals",
-			[]string{"changeset_id", "patchset_id", "subject_id", "created_at", "acting_subject_id", "controller_subject_id", "key_id", "daemon_id", "conversation_id"},
+			[]string{
+				"changeset_id", "patchset_id", "subject_id", "created_at",
+				"acting_subject_id", "controller_subject_id", "key_id", "daemon_id", "conversation_id",
+				"actor_model", "actor_model_family", "actor_model_attested",
+			},
 			[]string{"changeset_id", "patchset_id", "subject_id"},
 			1,
 		)
-		_, err = tx.ExecContext(ctx, approveSQL, changesetID, patchsetID, subjectID, time.Now().UTC(), attr.ActingSubjectID, attr.ControllerSubjectID, attr.KeyID, attr.DaemonID, attr.ConversationID)
+		_, err = tx.ExecContext(ctx, approveSQL, changesetID, patchsetID, subjectID, time.Now().UTC(),
+			attr.ActingSubjectID, attr.ControllerSubjectID, attr.KeyID, attr.DaemonID, attr.ConversationID,
+			attr.Model, attr.ModelFamily, attr.ModelAttested)
 		if err != nil {
 			return nil, err
 		}
 		storedApproval, err := scanChangesetApproval(tx.QueryRowContext(ctx, `
 			select patchset_id, subject_id, created_at,
-			       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+			       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id,
+			       actor_model, actor_model_family, actor_model_attested
 			from approvals
 			where changeset_id = $1 and patchset_id = $2 and subject_id = $3
 		`, changesetID, patchsetID, subjectID))
@@ -82,10 +89,12 @@ func (s *ChangesetStore) CopyApprovals(ctx context.Context, changesetID, fromPat
 		_, err := s.db.ExecContext(ctx, `
 			insert ignore into approvals(
 				changeset_id, patchset_id, subject_id, created_at,
-				acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+				acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id,
+				actor_model, actor_model_family, actor_model_attested
 			)
 			select changeset_id, $3, subject_id, created_at,
-			       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+			       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id,
+			       actor_model, actor_model_family, actor_model_attested
 			from approvals
 			where changeset_id = $1 and patchset_id = $2
 		`, changesetID, fromPatchsetID, toPatchsetID)
@@ -94,10 +103,12 @@ func (s *ChangesetStore) CopyApprovals(ctx context.Context, changesetID, fromPat
 	_, err := s.db.ExecContext(ctx, `
 		insert into approvals(
 			changeset_id, patchset_id, subject_id, created_at,
-			acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+			acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id,
+			actor_model, actor_model_family, actor_model_attested
 		)
 		select changeset_id, $3, subject_id, created_at,
-		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+		       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id,
+		       actor_model, actor_model_family, actor_model_attested
 		from approvals
 		where changeset_id = $1 and patchset_id = $2
 		on conflict do nothing
@@ -177,10 +188,11 @@ func querySubjectsByIDs(ctx context.Context, q dbtx, subjectIDs []string) (map[s
 		inSQL, args := inClauseStrings(1, chunk)
 		list, err := querySlice(ctx, q, func(rows *sql.Rows) (storage.Subject, error) {
 			var subj storage.Subject
-			err := rows.Scan(&subj.ID, &subj.Kind, &subj.ControllerSubjectID, &subj.DisplayName)
+			err := rows.Scan(&subj.ID, &subj.Kind, &subj.ControllerSubjectID, &subj.DisplayName, &subj.DefaultModel, &subj.DefaultModelFamily)
 			return subj, err
 		}, `
-			select id, kind, coalesce(controller_subject_id, ''), display_name
+			select id, kind, coalesce(controller_subject_id, ''), display_name,
+			       default_model, default_model_family
 			from subjects
 			where id in (`+inSQL+`)
 		`, args...)

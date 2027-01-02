@@ -277,6 +277,8 @@ message OwnedAgent {
   string registered_at = 4;
   string claimed_at = 5;
   string last_active_at = 6;
+  string default_model = 7;
+  string default_model_family = 8;
 }
 
 message ListOwnedAgentsRequest {}
@@ -554,6 +556,8 @@ message EnrollAgentRequest {
   int32 max_changesets = 7;
   // Optional key lifetime in seconds from creation; <= 0 means no explicit expiry.
   int64 expires_in_seconds = 8;
+  // Optional attested default model identifier for this enrolled agent (e.g. "gpt-5.2-codex").
+  string default_model = 9;
 }
 
 message EnrollAgentResponse {
@@ -566,6 +570,8 @@ message EnrollAgentResponse {
   string key_id = 6;
   // RFC 3339 expiry timestamp; empty when the key has no explicit expiry.
   string expires_at = 7;
+  string default_model = 8;
+  string default_model_family = 9;
 }
 
 // AgentInvite describes a short-lived, single-use join invite minted by a

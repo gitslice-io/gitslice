@@ -506,6 +506,12 @@ func (s *AuthStore) AuthenticateToken(ctx context.Context, token string) (*authc
 		}
 		leaf.key.LastUsedAt = now
 		subject := s.b.subjects[leaf.key.SubjectID]
+		attestedModel := strings.TrimSpace(leaf.key.AttestedModel)
+		attestedFamily := strings.TrimSpace(leaf.key.AttestedModelFamily)
+		if attestedModel == "" && attestedFamily == "" {
+			attestedModel = strings.TrimSpace(subject.DefaultModel)
+			attestedFamily = strings.TrimSpace(subject.DefaultModelFamily)
+		}
 		return &authctx.Principal{
 			SubjectID:           leaf.key.SubjectID,
 			SubjectKind:         subject.Kind,
@@ -521,6 +527,8 @@ func (s *AuthStore) AuthenticateToken(ctx context.Context, token string) (*authc
 			Purpose:             leaf.key.Purpose,
 			DaemonID:            leaf.key.DaemonID,
 			ConversationID:      leaf.key.ConversationID,
+			AttestedModel:       attestedModel,
+			AttestedModelFamily: attestedFamily,
 		}, nil
 	}
 	subjectID := s.b.sessions[token]
@@ -532,6 +540,8 @@ func (s *AuthStore) AuthenticateToken(ctx context.Context, token string) (*authc
 		SubjectID:           subjectID,
 		SubjectKind:         subject.Kind,
 		ControllerSubjectID: subject.ControllerSubjectID,
+		AttestedModel:       strings.TrimSpace(subject.DefaultModel),
+		AttestedModelFamily: strings.TrimSpace(subject.DefaultModelFamily),
 	}, nil
 }
 

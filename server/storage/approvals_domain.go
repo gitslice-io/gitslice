@@ -1,6 +1,12 @@
 package storage
 
-import "strings"
+import (
+	"sort"
+	"strings"
+
+	"gitslice.io/gitslice/contracts/model"
+	"gitslice.io/gitslice/contracts/owners"
+)
 
 // ControllerApprovalInput describes the authors, candidate approvers, and
 // optional ownership/group constraints for controller-deduplicated approval
@@ -173,7 +179,158 @@ func filterEligibleApprovers(approvers []Subject, excludedIDs, excludedControlle
 			Kind:                strings.TrimSpace(approver.Kind),
 			ControllerSubjectID: ctrl,
 			DisplayName:         approver.DisplayName,
+			DefaultModel:        approver.DefaultModel,
+			DefaultModelFamily:  approver.DefaultModelFamily,
 		})
 	}
 	return out
+}
+
+// AgentApprovalCandidate represents one approval on the current patchset with
+// its resolved subject and captured model attribution.
+type AgentApprovalCandidate struct {
+	Subject       Subject
+	Model         string
+	ModelFamily   string
+	ModelAttested bool
+}
+
+// AgentApprovalInput describes the changeset's authors, author model families,
+// candidate approvals on the current patchset, and the AgentApprovalPolicy to
+// evaluate.
+type AgentApprovalInput struct {
+	AuthorSubjectIDs    []string
+	AuthorModelFamilies []string
+	Approvals           []AgentApprovalCandidate
+	Policy              owners.AgentApprovalPolicy
+}
+
+// AgentApprovalResult reports distinct non-author agent approvals matching the
+// configured model-family and attestation policy.
+type AgentApprovalResult struct {
+	MatchedCount    int32
+	MatchedSubjects []Subject
+	MatchedFamilies []string
+}
+
+// EvaluateAgentApprovals counts distinct non-author agent subjects whose
+// approval satisfies Policy. Unlike human/owner approval rules, distinct agents
+// owned by the same human controller count independently so two collaborating
+// agents (e.g. a Google Neon builder and an OpenAI GPT reviewer) can satisfy
+// cross-model review gates, while direct self-approval by any changeset author
+// is always excluded.
+func EvaluateAgentApprovals(in AgentApprovalInput) AgentApprovalResult {
+	excludedAuthors := make(map[string]struct{}, len(in.AuthorSubjectIDs))
+	for _, id := range in.AuthorSubjectIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			excludedAuthors[id] = struct{}{}
+		}
+	}
+	authorFamilies := make(map[string]struct{}, len(in.AuthorModelFamilies))
+	for _, fam := range in.AuthorModelFamilies {
+		if norm := model.NormalizeModelFamily(fam); norm != "" {
+			authorFamilies[norm] = struct{}{}
+		}
+	}
+	policy := strings.ToLower(strings.TrimSpace(in.Policy.ModelPolicy))
+	if policy == "" {
+		policy = owners.AgentModelPolicyAny
+	}
+	allowedFamilies := make(map[string]struct{}, len(in.Policy.ModelFamilies))
+	for _, fam := range in.Policy.ModelFamilies {
+		if norm := model.NormalizeModelFamily(fam); norm != "" {
+			allowedFamilies[norm] = struct{}{}
+		}
+	}
+
+	seenSubjects := make(map[string]struct{}, len(in.Approvals))
+	seenFamilies := make(map[string]struct{}, len(in.Approvals))
+	var res AgentApprovalResult
+
+	for _, cand := range in.Approvals {
+		id := strings.TrimSpace(cand.Subject.ID)
+		if id == "" {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(cand.Subject.Kind), "agent") {
+			continue
+		}
+		if _, isAuthor := excludedAuthors[id]; isAuthor {
+			continue
+		}
+		if _, dup := seenSubjects[id]; dup {
+			continue
+		}
+
+		attested := cand.ModelAttested
+		fam := model.NormalizeModelFamily(cand.ModelFamily)
+		if fam == "" {
+			fam = model.NormalizeModelFamily(cand.Model)
+		}
+		if fam == "" {
+			fam = model.NormalizeModelFamily(cand.Subject.DefaultModelFamily)
+			if fam == "" {
+				fam = model.NormalizeModelFamily(cand.Subject.DefaultModel)
+			}
+			if fam != "" {
+				attested = true
+			}
+		}
+
+		if in.Policy.RequireTrustedAttestation && !attested {
+			continue
+		}
+
+		matched := false
+		switch policy {
+		case owners.AgentModelPolicyAny:
+			if len(allowedFamilies) == 0 {
+				matched = true
+			} else if fam != "" {
+				_, matched = allowedFamilies[fam]
+			}
+		case owners.AgentModelPolicySameFamily:
+			if fam != "" {
+				if len(authorFamilies) == 0 {
+					matched = true
+				} else {
+					_, matched = authorFamilies[fam]
+				}
+				if matched && len(allowedFamilies) > 0 {
+					_, matched = allowedFamilies[fam]
+				}
+			}
+		case owners.AgentModelPolicyDifferentFamily:
+			if fam != "" {
+				_, sameAsAuthor := authorFamilies[fam]
+				matched = !sameAsAuthor
+				if matched && len(allowedFamilies) > 0 {
+					_, matched = allowedFamilies[fam]
+				}
+			}
+		case owners.AgentModelPolicySpecificFamily:
+			if fam != "" {
+				_, matched = allowedFamilies[fam]
+			}
+		}
+		if !matched {
+			continue
+		}
+
+		seenSubjects[id] = struct{}{}
+		res.MatchedSubjects = append(res.MatchedSubjects, cand.Subject)
+		if fam != "" {
+			seenFamilies[fam] = struct{}{}
+		}
+	}
+
+	res.MatchedCount = int32(len(res.MatchedSubjects))
+	if len(seenFamilies) > 0 {
+		res.MatchedFamilies = make([]string, 0, len(seenFamilies))
+		for fam := range seenFamilies {
+			res.MatchedFamilies = append(res.MatchedFamilies, fam)
+		}
+		sort.Strings(res.MatchedFamilies)
+	}
+	return res
 }

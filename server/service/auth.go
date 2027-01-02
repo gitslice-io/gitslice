@@ -357,12 +357,14 @@ func (s *AuthService) ListOwnedAgents(ctx context.Context, req *corev1.ListOwned
 	out := make([]*corev1.OwnedAgent, 0, len(agents))
 	for _, agent := range agents {
 		out = append(out, &corev1.OwnedAgent{
-			AgentSubjectId:   agent.AgentSubjectID,
-			AgentDisplayName: agent.AgentDisplayName,
-			Account:          agent.Account,
-			RegisteredAt:     formatTime(agent.RegisteredAt),
-			ClaimedAt:        formatTime(agent.ClaimedAt),
-			LastActiveAt:     formatTime(agent.LastActiveAt),
+			AgentSubjectId:     agent.AgentSubjectID,
+			AgentDisplayName:   agent.AgentDisplayName,
+			Account:            agent.Account,
+			RegisteredAt:       formatTime(agent.RegisteredAt),
+			ClaimedAt:          formatTime(agent.ClaimedAt),
+			LastActiveAt:       formatTime(agent.LastActiveAt),
+			DefaultModel:       agent.DefaultModel,
+			DefaultModelFamily: agent.DefaultModelFamily,
 		})
 	}
 	return &corev1.ListOwnedAgentsResponse{Agents: out}, nil
@@ -551,6 +553,7 @@ func (s *AuthService) EnrollAgent(ctx context.Context, req *corev1.EnrollAgentRe
 		WritePathGlobs: writePaths,
 		MaxChangesets:  req.GetMaxChangesets(),
 		ExpiresAt:      expiresAt,
+		DefaultModel:   req.GetDefaultModel(),
 	})
 	if err != nil {
 		return nil, grpcError(err)
@@ -560,13 +563,15 @@ func (s *AuthService) EnrollAgent(ctx context.Context, req *corev1.EnrollAgentRe
 		expiresAtStr = res.Key.ExpiresAt.UTC().Format(time.RFC3339)
 	}
 	return &corev1.EnrollAgentResponse{
-		AgentSubjectId: res.AgentSubjectID,
-		Username:       res.Username,
-		Account:        res.Account,
-		Role:           res.Role,
-		ApiKey:         res.Secret,
-		KeyId:          res.Key.ID,
-		ExpiresAt:      expiresAtStr,
+		AgentSubjectId:     res.AgentSubjectID,
+		Username:           res.Username,
+		Account:            res.Account,
+		Role:               res.Role,
+		ApiKey:             res.Secret,
+		KeyId:              res.Key.ID,
+		ExpiresAt:          expiresAtStr,
+		DefaultModel:       res.DefaultModel,
+		DefaultModelFamily: res.DefaultModelFamily,
 	}, nil
 }
 

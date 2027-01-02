@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gitslice.io/gitslice/contracts/model"
 	"gitslice.io/gitslice/core/objectid"
 	"gitslice.io/gitslice/server/storage"
 )
@@ -255,16 +256,20 @@ func (s *AuthStore) EnrollAgent(ctx context.Context, in storage.EnrollAgentInput
 	if err != nil {
 		return nil, err
 	}
+	defaultModel := strings.TrimSpace(in.DefaultModel)
+	defaultModelFamily := model.NormalizeModelFamily(defaultModel)
 	now := time.Now().UTC()
 	keyIn, err := storage.NormalizeCreateAPIKeyInput(storage.CreateAPIKeyInput{
-		ActorID:            actorID,
-		Name:               "default",
-		HasSliceScope:      in.HasSliceScope,
-		SliceIDs:           in.SliceIDs,
-		WritePathGlobs:     in.WritePathGlobs,
-		MaxChangesets:      in.MaxChangesets,
-		DelegatorSubjectID: actorID,
-		ExpiresAt:          in.ExpiresAt,
+		ActorID:             actorID,
+		Name:                "default",
+		HasSliceScope:       in.HasSliceScope,
+		SliceIDs:            in.SliceIDs,
+		WritePathGlobs:      in.WritePathGlobs,
+		MaxChangesets:       in.MaxChangesets,
+		DelegatorSubjectID:  actorID,
+		ExpiresAt:           in.ExpiresAt,
+		AttestedModel:       defaultModel,
+		AttestedModelFamily: defaultModelFamily,
 	}, now)
 	if err != nil {
 		return nil, err
@@ -307,6 +312,8 @@ func (s *AuthStore) EnrollAgent(ctx context.Context, in storage.EnrollAgentInput
 		Kind:                "agent",
 		ControllerSubjectID: actorID,
 		DisplayName:         displayName,
+		DefaultModel:        defaultModel,
+		DefaultModelFamily:  defaultModelFamily,
 	}
 	s.b.enrolledAgentNames[agentKey] = agentSubjectID
 	s.b.addAccountRoleLocked(agentSubjectID, account, role)
@@ -323,12 +330,14 @@ func (s *AuthStore) EnrollAgent(ctx context.Context, in storage.EnrollAgentInput
 	}
 	key := s.b.addAPIKeyRecordLocked(keyIn, agentSubjectID, secret)
 	return &storage.EnrollAgentResult{
-		AgentSubjectID: agentSubjectID,
-		Username:       name,
-		Account:        account,
-		Role:           role,
-		Key:            key,
-		Secret:         secret,
+		AgentSubjectID:     agentSubjectID,
+		Username:           name,
+		Account:            account,
+		Role:               role,
+		Key:                key,
+		Secret:             secret,
+		DefaultModel:       defaultModel,
+		DefaultModelFamily: defaultModelFamily,
 	}, nil
 }
 
@@ -347,13 +356,16 @@ func (s *AuthStore) ListOwnedAgents(ctx context.Context, subjectID string) ([]st
 				lastActiveAt = rec.key.LastUsedAt
 			}
 		}
+		subj := s.b.subjects[agentID]
 		out = append(out, storage.OwnedAgent{
-			AgentSubjectID:   agentID,
-			AgentDisplayName: s.b.subjects[agentID].DisplayName,
-			Account:          reg.account,
-			RegisteredAt:     reg.createdAt,
-			ClaimedAt:        reg.claimedAt,
-			LastActiveAt:     lastActiveAt,
+			AgentSubjectID:     agentID,
+			AgentDisplayName:   subj.DisplayName,
+			Account:            reg.account,
+			RegisteredAt:       reg.createdAt,
+			ClaimedAt:          reg.claimedAt,
+			LastActiveAt:       lastActiveAt,
+			DefaultModel:       subj.DefaultModel,
+			DefaultModelFamily: subj.DefaultModelFamily,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

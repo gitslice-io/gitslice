@@ -31,6 +31,8 @@ type Subject struct {
 	Kind                string
 	ControllerSubjectID string
 	DisplayName         string
+	DefaultModel        string
+	DefaultModelFamily  string
 }
 
 // APIKeyPrefix marks a long-lived API key (see design/20_agent_signup_and_claim.md).
@@ -128,12 +130,14 @@ type JoinAgentInviteResult struct {
 // OwnedAgent is a self-registered agent whose personal account a human owns.
 // ClaimedAt and LastActiveAt are zero when unknown.
 type OwnedAgent struct {
-	AgentSubjectID   string
-	AgentDisplayName string
-	Account          string
-	RegisteredAt     time.Time
-	ClaimedAt        time.Time
-	LastActiveAt     time.Time
+	AgentSubjectID     string
+	AgentDisplayName   string
+	Account            string
+	RegisteredAt       time.Time
+	ClaimedAt          time.Time
+	LastActiveAt       time.Time
+	DefaultModel       string
+	DefaultModelFamily string
 }
 
 // Identity providers recorded by EnsureExternalSubject and used as
@@ -148,42 +152,46 @@ const (
 // is only available here; stores keep only its hash.
 // APIKey is the record of one API key (user or agent). It never holds the secret.
 type APIKey struct {
-	ID                 string
-	SubjectID          string
-	Name               string
-	CreatedAt          time.Time
-	LastUsedAt         time.Time // zero until first used
-	ExpiresAt          time.Time // zero: no expiry
-	RevokedAt          time.Time // zero unless revoked
-	HasSliceScope      bool
-	SliceIDs           []string
-	MaxRole            string
-	WritePathGlobs     []string
-	MaxChangesets      int32
-	ChangesetsUsed     int32
-	DelegatorSubjectID string
-	ParentKeyID        string
-	Purpose            string
-	DaemonID           string
-	ConversationID     string
+	ID                  string
+	SubjectID           string
+	Name                string
+	CreatedAt           time.Time
+	LastUsedAt          time.Time // zero until first used
+	ExpiresAt           time.Time // zero: no expiry
+	RevokedAt           time.Time // zero unless revoked
+	HasSliceScope       bool
+	SliceIDs            []string
+	MaxRole             string
+	WritePathGlobs      []string
+	MaxChangesets       int32
+	ChangesetsUsed      int32
+	DelegatorSubjectID  string
+	ParentKeyID         string
+	Purpose             string
+	DaemonID            string
+	ConversationID      string
+	AttestedModel       string
+	AttestedModelFamily string
 }
 
 // CreateAPIKeyInput specifies the parameters for issuing an API key.
 type CreateAPIKeyInput struct {
-	ActorID            string
-	AgentAccount       string
-	Name               string
-	HasSliceScope      bool
-	SliceIDs           []string
-	MaxRole            string
-	WritePathGlobs     []string
-	MaxChangesets      int32
-	DelegatorSubjectID string
-	ExpiresAt          time.Time // zero: no explicit expiry requested (inherits parent if any)
-	ParentKeyID        string    // set when minted via another API key
-	Purpose            string
-	DaemonID           string
-	ConversationID     string
+	ActorID             string
+	AgentAccount        string
+	Name                string
+	HasSliceScope       bool
+	SliceIDs            []string
+	MaxRole             string
+	WritePathGlobs      []string
+	MaxChangesets       int32
+	DelegatorSubjectID  string
+	ExpiresAt           time.Time // zero: no explicit expiry requested (inherits parent if any)
+	ParentKeyID         string    // set when minted via another API key
+	Purpose             string
+	DaemonID            string
+	ConversationID      string
+	AttestedModel       string
+	AttestedModelFamily string
 }
 
 // Active reports whether the key still authenticates at now.
@@ -238,16 +246,19 @@ type EnrollAgentInput struct {
 	WritePathGlobs []string
 	MaxChangesets  int32
 	ExpiresAt      time.Time
+	DefaultModel   string
 }
 
 // EnrollAgentResult describes the newly enrolled account-owned agent and its initial API key.
 type EnrollAgentResult struct {
-	AgentSubjectID string
-	Username       string
-	Account        string
-	Role           string
-	Key            APIKey
-	Secret         string
+	AgentSubjectID     string
+	Username           string
+	Account            string
+	Role               string
+	Key                APIKey
+	Secret             string
+	DefaultModel       string
+	DefaultModelFamily string
 }
 
 type FileEntry struct {

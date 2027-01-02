@@ -114,6 +114,11 @@ func NormalizeCreateAPIKeyInput(in CreateAPIKeyInput, now time.Time) (CreateAPIK
 	if in.ConversationID, err = NormalizeAPIKeyText("conversation_id", in.ConversationID, MaxAPIKeyMetaIDLength); err != nil {
 		return CreateAPIKeyInput{}, err
 	}
+	in.AttestedModel = strings.TrimSpace(in.AttestedModel)
+	in.AttestedModelFamily = model.NormalizeModelFamily(in.AttestedModelFamily)
+	if in.AttestedModelFamily == "" && in.AttestedModel != "" {
+		in.AttestedModelFamily = model.NormalizeModelFamily(in.AttestedModel)
+	}
 	if in.HasSliceScope {
 		in.SliceIDs = DeduplicateSliceIDs(in.SliceIDs)
 		if in.SliceIDs == nil {

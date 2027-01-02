@@ -12,14 +12,17 @@ import (
 type actorAttributionKey struct{}
 
 // ActorAttribution captures the server-verified acting subject, controller,
-// credential key, daemon, and conversation for an audited mutation
-// (design/36 section 7).
+// credential key, daemon, conversation, and model identity for an audited
+// mutation (design/36 section 7).
 type ActorAttribution struct {
 	ActingSubjectID     string
 	ControllerSubjectID string
 	KeyID               string
 	DaemonID            string
 	ConversationID      string
+	Model               string
+	ModelFamily         string
+	ModelAttested       bool
 }
 
 // Normalize trims whitespace and clears self-referential controller IDs (human
@@ -35,6 +38,14 @@ func (a ActorAttribution) Normalize() ActorAttribution {
 	a.KeyID = strings.TrimSpace(a.KeyID)
 	a.DaemonID = strings.TrimSpace(a.DaemonID)
 	a.ConversationID = strings.TrimSpace(a.ConversationID)
+	a.Model = strings.TrimSpace(a.Model)
+	a.ModelFamily = model.NormalizeModelFamily(a.ModelFamily)
+	if a.ModelFamily == "" && a.Model != "" {
+		a.ModelFamily = model.NormalizeModelFamily(a.Model)
+	}
+	if a.Model == "" && a.ModelFamily == "" {
+		a.ModelAttested = false
+	}
 	return a
 }
 
@@ -51,6 +62,9 @@ func (a ActorAttribution) ToProto() *corev1.ActorAttribution {
 		KeyId:               norm.KeyID,
 		DaemonId:            norm.DaemonID,
 		ConversationId:      norm.ConversationID,
+		Model:               norm.Model,
+		ModelFamily:         norm.ModelFamily,
+		ModelAttested:       norm.ModelAttested,
 	}
 }
 
@@ -66,6 +80,9 @@ func ActorAttributionFromProto(p *corev1.ActorAttribution) ActorAttribution {
 		KeyID:               p.GetKeyId(),
 		DaemonID:            p.GetDaemonId(),
 		ConversationID:      p.GetConversationId(),
+		Model:               p.GetModel(),
+		ModelFamily:         p.GetModelFamily(),
+		ModelAttested:       p.GetModelAttested(),
 	}.Normalize()
 }
 
@@ -92,18 +109,31 @@ func ActorAttributionFrom(ctx context.Context, fallbackSubjectID string) ActorAt
 		}
 		if p, ok := authctx.PrincipalFrom(ctx); ok && strings.TrimSpace(p.SubjectID) != "" {
 			if fallback == "" || strings.TrimSpace(p.SubjectID) == fallback {
-				return ActorAttribution{
+				attr := ActorAttribution{
 					ActingSubjectID:     p.SubjectID,
 					ControllerSubjectID: p.ControllerSubjectID,
 					KeyID:               p.KeyID,
 					DaemonID:            p.DaemonID,
 					ConversationID:      p.ConversationID,
-				}.Normalize()
+				}
+				if strings.TrimSpace(p.AttestedModel) != "" || strings.TrimSpace(p.AttestedModelFamily) != "" {
+					attr.Model = p.AttestedModel
+					attr.ModelFamily = p.AttestedModelFamily
+					attr.ModelAttested = true
+				} else if declared := authctx.DeclaredModelFrom(ctx); declared != "" {
+					attr.Model = declared
+					attr.ModelAttested = false
+				}
+				return attr.Normalize()
 			}
 		}
 		if fallback == "" {
 			if sid, ok := authctx.SubjectID(ctx); ok && strings.TrimSpace(sid) != "" {
-				return ActorAttribution{ActingSubjectID: sid}.Normalize()
+				attr := ActorAttribution{ActingSubjectID: sid}
+				if declared := authctx.DeclaredModelFrom(ctx); declared != "" {
+					attr.Model = declared
+				}
+				return attr.Normalize()
 			}
 		}
 	}

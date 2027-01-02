@@ -1155,11 +1155,13 @@ type OwnedAgent struct {
 	Account string `protobuf:"bytes,3,opt,name=account,proto3" json:"account,omitempty"`
 	// RFC 3339 times; claimed_at is empty if the caller owns it without a claim,
 	// last_active_at is empty if the agent's API keys were never used.
-	RegisteredAt  string `protobuf:"bytes,4,opt,name=registered_at,json=registeredAt,proto3" json:"registered_at,omitempty"`
-	ClaimedAt     string `protobuf:"bytes,5,opt,name=claimed_at,json=claimedAt,proto3" json:"claimed_at,omitempty"`
-	LastActiveAt  string `protobuf:"bytes,6,opt,name=last_active_at,json=lastActiveAt,proto3" json:"last_active_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	RegisteredAt       string `protobuf:"bytes,4,opt,name=registered_at,json=registeredAt,proto3" json:"registered_at,omitempty"`
+	ClaimedAt          string `protobuf:"bytes,5,opt,name=claimed_at,json=claimedAt,proto3" json:"claimed_at,omitempty"`
+	LastActiveAt       string `protobuf:"bytes,6,opt,name=last_active_at,json=lastActiveAt,proto3" json:"last_active_at,omitempty"`
+	DefaultModel       string `protobuf:"bytes,7,opt,name=default_model,json=defaultModel,proto3" json:"default_model,omitempty"`
+	DefaultModelFamily string `protobuf:"bytes,8,opt,name=default_model_family,json=defaultModelFamily,proto3" json:"default_model_family,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *OwnedAgent) Reset() {
@@ -1230,6 +1232,20 @@ func (x *OwnedAgent) GetClaimedAt() string {
 func (x *OwnedAgent) GetLastActiveAt() string {
 	if x != nil {
 		return x.LastActiveAt
+	}
+	return ""
+}
+
+func (x *OwnedAgent) GetDefaultModel() string {
+	if x != nil {
+		return x.DefaultModel
+	}
+	return ""
+}
+
+func (x *OwnedAgent) GetDefaultModelFamily() string {
+	if x != nil {
+		return x.DefaultModelFamily
 	}
 	return ""
 }
@@ -3369,8 +3385,10 @@ type EnrollAgentRequest struct {
 	MaxChangesets int32 `protobuf:"varint,7,opt,name=max_changesets,json=maxChangesets,proto3" json:"max_changesets,omitempty"`
 	// Optional key lifetime in seconds from creation; <= 0 means no explicit expiry.
 	ExpiresInSeconds int64 `protobuf:"varint,8,opt,name=expires_in_seconds,json=expiresInSeconds,proto3" json:"expires_in_seconds,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Optional attested default model identifier for this enrolled agent (e.g. "gpt-5.2-codex").
+	DefaultModel  string `protobuf:"bytes,9,opt,name=default_model,json=defaultModel,proto3" json:"default_model,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *EnrollAgentRequest) Reset() {
@@ -3459,6 +3477,13 @@ func (x *EnrollAgentRequest) GetExpiresInSeconds() int64 {
 	return 0
 }
 
+func (x *EnrollAgentRequest) GetDefaultModel() string {
+	if x != nil {
+		return x.DefaultModel
+	}
+	return ""
+}
+
 type EnrollAgentResponse struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	AgentSubjectId string                 `protobuf:"bytes,1,opt,name=agent_subject_id,json=agentSubjectId,proto3" json:"agent_subject_id,omitempty"`
@@ -3469,9 +3494,11 @@ type EnrollAgentResponse struct {
 	ApiKey string `protobuf:"bytes,5,opt,name=api_key,json=apiKey,proto3" json:"api_key,omitempty"`
 	KeyId  string `protobuf:"bytes,6,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
 	// RFC 3339 expiry timestamp; empty when the key has no explicit expiry.
-	ExpiresAt     string `protobuf:"bytes,7,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ExpiresAt          string `protobuf:"bytes,7,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	DefaultModel       string `protobuf:"bytes,8,opt,name=default_model,json=defaultModel,proto3" json:"default_model,omitempty"`
+	DefaultModelFamily string `protobuf:"bytes,9,opt,name=default_model_family,json=defaultModelFamily,proto3" json:"default_model_family,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *EnrollAgentResponse) Reset() {
@@ -3549,6 +3576,20 @@ func (x *EnrollAgentResponse) GetKeyId() string {
 func (x *EnrollAgentResponse) GetExpiresAt() string {
 	if x != nil {
 		return x.ExpiresAt
+	}
+	return ""
+}
+
+func (x *EnrollAgentResponse) GetDefaultModel() string {
+	if x != nil {
+		return x.DefaultModel
+	}
+	return ""
+}
+
+func (x *EnrollAgentResponse) GetDefaultModelFamily() string {
+	if x != nil {
+		return x.DefaultModelFamily
 	}
 	return ""
 }
@@ -4965,7 +5006,7 @@ const file_proto_core_v1_auth_proto_rawDesc = "" +
 	"\x13AcceptClaimResponse\x12\x18\n" +
 	"\aaccount\x18\x01 \x01(\tR\aaccount\x12?\n" +
 	"\rgranted_slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\fgrantedSlice\x12!\n" +
-	"\fgranted_role\x18\x03 \x01(\tR\vgrantedRole\"\xe8\x01\n" +
+	"\fgranted_role\x18\x03 \x01(\tR\vgrantedRole\"\xbf\x02\n" +
 	"\n" +
 	"OwnedAgent\x12(\n" +
 	"\x10agent_subject_id\x18\x01 \x01(\tR\x0eagentSubjectId\x12,\n" +
@@ -4974,7 +5015,9 @@ const file_proto_core_v1_auth_proto_rawDesc = "" +
 	"\rregistered_at\x18\x04 \x01(\tR\fregisteredAt\x12\x1d\n" +
 	"\n" +
 	"claimed_at\x18\x05 \x01(\tR\tclaimedAt\x12$\n" +
-	"\x0elast_active_at\x18\x06 \x01(\tR\flastActiveAt\"\x18\n" +
+	"\x0elast_active_at\x18\x06 \x01(\tR\flastActiveAt\x12#\n" +
+	"\rdefault_model\x18\a \x01(\tR\fdefaultModel\x120\n" +
+	"\x14default_model_family\x18\b \x01(\tR\x12defaultModelFamily\"\x18\n" +
 	"\x16ListOwnedAgentsRequest\"O\n" +
 	"\x17ListOwnedAgentsResponse\x124\n" +
 	"\x06agents\x18\x01 \x03(\v2\x1c.gitslice.core.v1.OwnedAgentR\x06agents\"X\n" +
@@ -5125,7 +5168,7 @@ const file_proto_core_v1_auth_proto_rawDesc = "" +
 	"\x03key\x18\x03 \x01(\v2\x18.gitslice.core.v1.ApiKeyR\x03key\x12\x16\n" +
 	"\x06secret\x18\x04 \x01(\tR\x06secret\x120\n" +
 	"\x05slice\x18\x05 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x12\n" +
-	"\x04role\x18\x06 \x01(\tR\x04role\"\x87\x02\n" +
+	"\x04role\x18\x06 \x01(\tR\x04role\"\xac\x02\n" +
 	"\x12EnrollAgentRequest\x12\x18\n" +
 	"\aaccount\x18\x01 \x01(\tR\aaccount\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12!\n" +
@@ -5135,7 +5178,8 @@ const file_proto_core_v1_auth_proto_rawDesc = "" +
 	"\vwrite_paths\x18\x06 \x03(\tR\n" +
 	"writePaths\x12%\n" +
 	"\x0emax_changesets\x18\a \x01(\x05R\rmaxChangesets\x12,\n" +
-	"\x12expires_in_seconds\x18\b \x01(\x03R\x10expiresInSeconds\"\xd8\x01\n" +
+	"\x12expires_in_seconds\x18\b \x01(\x03R\x10expiresInSeconds\x12#\n" +
+	"\rdefault_model\x18\t \x01(\tR\fdefaultModel\"\xaf\x02\n" +
 	"\x13EnrollAgentResponse\x12(\n" +
 	"\x10agent_subject_id\x18\x01 \x01(\tR\x0eagentSubjectId\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x12\x18\n" +
@@ -5144,7 +5188,9 @@ const file_proto_core_v1_auth_proto_rawDesc = "" +
 	"\aapi_key\x18\x05 \x01(\tR\x06apiKey\x12\x15\n" +
 	"\x06key_id\x18\x06 \x01(\tR\x05keyId\x12\x1d\n" +
 	"\n" +
-	"expires_at\x18\a \x01(\tR\texpiresAt\"\xc0\x02\n" +
+	"expires_at\x18\a \x01(\tR\texpiresAt\x12#\n" +
+	"\rdefault_model\x18\b \x01(\tR\fdefaultModel\x120\n" +
+	"\x14default_model_family\x18\t \x01(\tR\x12defaultModelFamily\"\xc0\x02\n" +
 	"\vAgentInvite\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x120\n" +
 	"\x05slice\x18\x02 \x01(\v2\x1a.gitslice.core.v1.SliceRefR\x05slice\x12\x12\n" +

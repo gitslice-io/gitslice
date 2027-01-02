@@ -17,6 +17,12 @@ var (
 
 type subjectKey struct{}
 type principalKey struct{}
+type declaredModelKey struct{}
+
+// AgentModelHeader is the optional HTTP/gRPC request header clients/harnesses
+// send to report their active model identifier (unattested unless overridden
+// by a server-attested API key or enrolled agent default_model).
+const AgentModelHeader = "x-gitslice-agent-model"
 
 // Principal describes the authenticated subject for a request and any
 // credential-level grant carried by the API key used to authenticate it.
@@ -35,6 +41,31 @@ type Principal struct {
 	Purpose             string
 	DaemonID            string
 	ConversationID      string
+	AttestedModel       string
+	AttestedModelFamily string
+}
+
+// WithDeclaredModel attaches a client-declared model header value onto ctx.
+func WithDeclaredModel(ctx context.Context, modelID string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, declaredModelKey{}, modelID)
+}
+
+// DeclaredModelFrom returns the client-declared model attached to ctx, if any.
+func DeclaredModelFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(declaredModelKey{}).(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
 }
 
 // AllowsSlice reports whether the principal's credential grant covers sliceID.

@@ -25,13 +25,31 @@ func CaptureActorAttribution(ctx context.Context, auth SubjectLookupStore, subje
 		attr.KeyID = strings.TrimSpace(p.KeyID)
 		attr.DaemonID = strings.TrimSpace(p.DaemonID)
 		attr.ConversationID = strings.TrimSpace(p.ConversationID)
+		if strings.TrimSpace(p.AttestedModel) != "" || strings.TrimSpace(p.AttestedModelFamily) != "" {
+			attr.Model = strings.TrimSpace(p.AttestedModel)
+			attr.ModelFamily = strings.TrimSpace(p.AttestedModelFamily)
+			attr.ModelAttested = true
+		}
 	}
 
-	if attr.ControllerSubjectID == "" && auth != nil {
+	if (attr.ControllerSubjectID == "" || (attr.Model == "" && attr.ModelFamily == "")) && auth != nil {
 		if subjects, err := auth.SubjectsByIDs(ctx, []string{subjectID}); err == nil {
 			if subj, ok := subjects[subjectID]; ok {
-				attr.ControllerSubjectID = strings.TrimSpace(subj.ControllerSubjectID)
+				if attr.ControllerSubjectID == "" {
+					attr.ControllerSubjectID = strings.TrimSpace(subj.ControllerSubjectID)
+				}
+				if attr.Model == "" && attr.ModelFamily == "" && (strings.TrimSpace(subj.DefaultModel) != "" || strings.TrimSpace(subj.DefaultModelFamily) != "") {
+					attr.Model = strings.TrimSpace(subj.DefaultModel)
+					attr.ModelFamily = strings.TrimSpace(subj.DefaultModelFamily)
+					attr.ModelAttested = true
+				}
 			}
+		}
+	}
+	if attr.Model == "" && attr.ModelFamily == "" {
+		if declared := authctx.DeclaredModelFrom(ctx); declared != "" {
+			attr.Model = declared
+			attr.ModelAttested = false
 		}
 	}
 	return attr.Normalize()

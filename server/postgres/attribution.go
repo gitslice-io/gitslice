@@ -14,17 +14,22 @@ import (
 
 func resolveAttributionQuery(ctx context.Context, q dbtx, fallbackSubjectID string) storage.ActorAttribution {
 	attr := storage.ActorAttributionFrom(ctx, fallbackSubjectID)
-	if attr.ActingSubjectID != "" && attr.ControllerSubjectID == "" && q != nil {
-		var ctrl string
+	if attr.ActingSubjectID != "" && (attr.ControllerSubjectID == "" || (attr.Model == "" && attr.ModelFamily == "")) && q != nil {
+		var ctrl, defModel, defFamily string
 		err := q.QueryRowContext(ctx, `
-			select coalesce(controller_subject_id, '')
+			select coalesce(controller_subject_id, ''), coalesce(default_model, ''), coalesce(default_model_family, '')
 			from subjects
 			where id = $1
-		`, attr.ActingSubjectID).Scan(&ctrl)
+		`, attr.ActingSubjectID).Scan(&ctrl, &defModel, &defFamily)
 		if err == nil {
 			ctrl = strings.TrimSpace(ctrl)
-			if ctrl != "" && ctrl != attr.ActingSubjectID {
+			if attr.ControllerSubjectID == "" && ctrl != "" && ctrl != attr.ActingSubjectID {
 				attr.ControllerSubjectID = ctrl
+			}
+			if attr.Model == "" && attr.ModelFamily == "" && (strings.TrimSpace(defModel) != "" || strings.TrimSpace(defFamily) != "") {
+				attr.Model = strings.TrimSpace(defModel)
+				attr.ModelFamily = strings.TrimSpace(defFamily)
+				attr.ModelAttested = true
 			}
 		}
 	}
@@ -40,7 +45,8 @@ func (s *ChangesetStore) listApprovalsForChangesets(ctx context.Context, changes
 		inSQL, args := inClauseStrings(1, chunk)
 		rows, err := s.db.QueryContext(ctx, `
 			select changeset_id, patchset_id, subject_id, created_at,
-			       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id
+			       acting_subject_id, controller_subject_id, key_id, daemon_id, conversation_id,
+			       actor_model, actor_model_family, actor_model_attested
 			from approvals
 			where changeset_id in (`+inSQL+`)
 			order by changeset_id asc, created_at asc, subject_id asc
@@ -64,6 +70,9 @@ func (s *ChangesetStore) listApprovalsForChangesets(ctx context.Context, changes
 				&attr.KeyID,
 				&attr.DaemonID,
 				&attr.ConversationID,
+				&attr.Model,
+				&attr.ModelFamily,
+				&attr.ModelAttested,
 			); err != nil {
 				return err
 			}
@@ -95,6 +104,9 @@ func scanChangesetApproval(row scanner) (*corev1.ChangesetApproval, error) {
 		&attr.KeyID,
 		&attr.DaemonID,
 		&attr.ConversationID,
+		&attr.Model,
+		&attr.ModelFamily,
+		&attr.ModelAttested,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound

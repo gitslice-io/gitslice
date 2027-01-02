@@ -361,11 +361,22 @@ message GetFolderPolicyRequest {
   string ref = 2;
 }
 
+message FolderAgentApprovalPolicy {
+  int32 require = 1;
+  string model_policy = 2;
+  repeated string model_families = 3;
+  bool require_trusted_attestation = 4;
+}
+
 message FolderOwnerRule {
   repeated string paths = 1;
   repeated string owners = 2;
   int32 require = 3;
   int32 require_human = 4;
+  bool require_human_review_for_agents = 5;
+  FolderAgentApprovalPolicy agent_approval = 6;
+  bool require_resolved_p0_p1 = 7;
+  bool block_on_changes_requested = 8;
 }
 
 message FolderCheckDefinition {
@@ -437,6 +448,9 @@ message FolderPolicyResponse {
   string schema_config_path = 20;
   string schema_source_folder = 21;
   repeated FolderSchemaRule schema_rules = 22;
+  FolderAgentApprovalPolicy owner_agent_approval = 23;
+  bool owner_require_resolved_p0_p1 = 24;
+  bool owner_block_on_changes_requested = 25;
 }
 
 message ListWorkflowsRequest {

@@ -200,12 +200,19 @@ func (s *WorkflowService) GetFolderPolicy(ctx context.Context, req *corev1.GetFo
 		if present && parsed != nil {
 			out.OwnerConfigPath = sc.path
 			out.OwnerSourceFolder = sc.dir
+			out.OwnerAgentApproval = folderAgentApprovalPolicyToProto(parsed.AgentApproval)
+			out.OwnerRequireResolvedP0P1 = parsed.RequireResolvedP0P1
+			out.OwnerBlockOnChangesRequested = parsed.BlockOnChangesRequested
 			for _, rule := range parsed.Rules {
 				out.OwnerRules = append(out.OwnerRules, &corev1.FolderOwnerRule{
-					Paths:        append([]string(nil), rule.Paths...),
-					Owners:       append([]string(nil), rule.Owners...),
-					Require:      int32(rule.Require),
-					RequireHuman: int32(rule.RequireHuman),
+					Paths:                       append([]string(nil), rule.Paths...),
+					Owners:                      append([]string(nil), rule.Owners...),
+					Require:                     int32(rule.Require),
+					RequireHuman:                int32(rule.RequireHuman),
+					RequireHumanReviewForAgents: rule.RequireHumanReviewForAgents,
+					AgentApproval:               folderAgentApprovalPolicyToProto(rule.AgentApproval),
+					RequireResolvedP0P1:         rule.RequireResolvedP0P1,
+					BlockOnChangesRequested:     rule.BlockOnChangesRequested,
 				})
 			}
 			break
@@ -1641,5 +1648,17 @@ func (s *WorkflowService) ServeUserArtifactHTTP(w http.ResponseWriter, r *http.R
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		_, _ = io.Copy(w, rc)
+	}
+}
+
+func folderAgentApprovalPolicyToProto(p *owners.AgentApprovalPolicy) *corev1.FolderAgentApprovalPolicy {
+	if p == nil {
+		return nil
+	}
+	return &corev1.FolderAgentApprovalPolicy{
+		Require:                   int32(p.Require),
+		ModelPolicy:               p.ModelPolicy,
+		ModelFamilies:             append([]string(nil), p.ModelFamilies...),
+		RequireTrustedAttestation: p.RequireTrustedAttestation,
 	}
 }

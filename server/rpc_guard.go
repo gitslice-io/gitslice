@@ -222,6 +222,9 @@ func (g *rpcGuard) grpcUnaryInterceptor() grpc.UnaryServerInterceptor {
 		if err != nil {
 			return nil, err
 		}
+		if modelHdr := grpcMetadataHeader(ctx, authctx.AgentModelHeader); modelHdr != "" {
+			ctx = authctx.WithDeclaredModel(ctx, modelHdr)
+		}
 		resp, err := handler(ctx, req)
 		if isWorkflowRunMethod(info.FullMethod) {
 			if limitErr := g.recordWorkflowRunFailure("grpc", ipKey, status.Code(err)); limitErr != nil {
@@ -239,6 +242,9 @@ func (g *rpcGuard) grpcStreamInterceptor() grpc.StreamServerInterceptor {
 		ctx, err := g.admit(ctx, "grpc", info.FullMethod, ipKey, grpcAuthHeader(ctx), false)
 		if err != nil {
 			return err
+		}
+		if modelHdr := grpcMetadataHeader(ctx, authctx.AgentModelHeader); modelHdr != "" {
+			ctx = authctx.WithDeclaredModel(ctx, modelHdr)
 		}
 		return handler(srv, &contextServerStream{
 			ServerStream: stream,
@@ -267,17 +273,24 @@ func (g *rpcGuard) connectMiddleware() func(http.Handler) http.Handler {
 				reject(w, r, start, err)
 				return
 			}
+			if modelHdr := strings.TrimSpace(r.Header.Get(authctx.AgentModelHeader)); modelHdr != "" {
+				ctx = authctx.WithDeclaredModel(ctx, modelHdr)
+			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
 
 func grpcAuthHeader(ctx context.Context) string {
+	return grpcMetadataHeader(ctx, "authorization")
+}
+
+func grpcMetadataHeader(ctx context.Context, key string) string {
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
 		return ""
 	}
-	values := md.Get("authorization")
+	values := md.Get(key)
 	if len(values) == 0 {
 		return ""
 	}
